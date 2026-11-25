@@ -1,0 +1,11 @@
+﻿node_modules/
+.venv/
+venv/
+__pycache__/
+*.pyc
+dist/
+build/
+.env
+*.exe
+local_library/
+.DS_Store

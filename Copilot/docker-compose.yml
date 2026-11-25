@@ -1,0 +1,191 @@
+version: '3.9'
+
+services:
+  # ==========================================
+  # INFRAESTRUTURA (Banco de Dados e Mensageria)
+  # ==========================================
+  redis:
+    image: redis:7-alpine
+    container_name: dj_redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    networks:
+      - dj_network
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  postgres:
+    image: postgres:16-alpine
+    container_name: dj_postgres
+    environment:
+      POSTGRES_USER: dj_admin
+      POSTGRES_PASSWORD: dj_secret_password
+      POSTGRES_DB: dj_crate_db
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - dj_network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U dj_admin -d dj_crate_db"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  # ==========================================
+  # CAMADA 1: FRONTEND (React + Vite)
+  # ==========================================
+  frontend:
+    build:
+      context: ../frontend
+      dockerfile: Dockerfile
+    container_name: dj_frontend
+    ports:
+      - "5173:5173"
+    environment:
+      - VITE_GATEWAY_URL=http://localhost:3000
+      - VITE_WS_URL=ws://localhost:3000/ws
+    volumes:
+      - ../frontend:/app
+      - /app/node_modules
+    depends_on:
+      - gateway
+    networks:
+      - dj_network
+
+  # ==========================================
+  # CAMADA 2: API GATEWAY (Node.js + Fastify)
+  # ==========================================
+  gateway:
+    build:
+      context: ../gateway
+      dockerfile: Dockerfile
+    container_name: dj_gateway
+    ports:
+      - "3000:3000"
+    environment:
+      - PORT=3000
+      - REDIS_URL=redis://redis:6379
+      - MS_SEARCH_URL=http://ms-search:8001
+      - MS_DOWNLOADER_URL=http://ms-downloader:8002
+      - MS_STORAGE_URL=http://ms-storage:8003
+      - MS_DJ_BRIDGE_URL=http://ms-dj-bridge:8004
+    volumes:
+      - ../gateway:/app
+      - /app/node_modules
+    depends_on:
+      redis:
+        condition: service_healthy
+    networks:
+      - dj_network
+
+  # ==========================================
+  # CAMADA 3: MICROSERVIÇOS DE DOMÍNIO (Python)
+  # ==========================================
+  ms-search:
+    build:
+      context: ../services/ms-search
+      dockerfile: Dockerfile
+    container_name: dj_ms_search
+    ports:
+      - "8001:8001"
+    environment:
+      - REDIS_URL=redis://redis:6379
+      - DATABASE_URL=postgresql+asyncpg://dj_admin:dj_secret_password@postgres:5432/dj_crate_db
+    volumes:
+      - ../services/ms-search:/app
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - dj_network
+
+  ms-downloader:
+    build:
+      context: ../services/ms-downloader
+      dockerfile: Dockerfile.txt
+    container_name: dj_ms_downloader
+    ports:
+      - "8002:8002"
+    environment:
+      - REDIS_URL=redis://redis:6379
+      - DATABASE_URL=postgresql+asyncpg://dj_admin:dj_secret_password@postgres:5432/dj_crate_db
+      - MUSIC_OUTPUT_DIR=/data/music
+      - DJ_BRIDGE_WEBHOOK=http://ms-dj-bridge:8004/sync-track
+    volumes:
+      - ../services/ms-downloader:/app
+      # Pasta local do seu computador espelhada para o Rekordbox/djay lerem direto
+      - ../local_library/music:/data/music
+    depends_on:
+      redis:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    networks:
+      - dj_network
+
+  ms-storage:
+    build:
+      context: ../services/ms-storage
+      dockerfile: Dockerfile
+    container_name: dj_ms_storage
+    ports:
+      - "8003:8003"
+    environment:
+      - REDIS_URL=redis://redis:6379
+      - DATABASE_URL=postgresql+asyncpg://dj_admin:dj_secret_password@postgres:5432/dj_crate_db
+      - LOCAL_MUSIC_DIR=/data/music
+      - CLOUD_SYNC_DIR=/data/cloud_sync
+      # Caminho real do Windows para o Drag-and-Drop funcionar direto no Rekordbox/djay
+      - HOST_LIBRARY_PATH=C:/Users/lucia/OneDrive/Documentos/_ProjetoLovable/AppMusica - DJ/Copilot/local_library
+    volumes:
+      - ../services/ms-storage:/app
+      - ../local_library/music:/data/music
+      - ../local_library/cloud_sync:/data/cloud_sync
+      # Para mapear suas pastas reais do Google Drive, Dropbox ou iCloud no Windows,
+      # descomente as linhas abaixo e ajuste o caminho:
+      # - "C:/Users/lucia/Dropbox/Musicas:/data/cloud_sync/dropbox"
+      # - "C:/Users/lucia/iCloudDrive/Musicas:/data/cloud_sync/icloud"
+      # - "G:/Meu Drive/Musicas:/data/cloud_sync/gdrive"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - dj_network
+
+  ms-dj-bridge:
+    build:
+      context: ../services/ms-dj-bridge
+      dockerfile: Dockerfile
+    container_name: dj_ms_dj_bridge
+    ports:
+      - "8004:8004"
+    environment:
+      - DATABASE_URL=postgresql+asyncpg://dj_admin:dj_secret_password@postgres:5432/dj_crate_db
+      - MUSIC_DIR=/data/music
+      - DJ_EXPORT_DIR=/data/dj_export
+      - HOST_LIBRARY_PATH=C:/Users/lucia/OneDrive/Documentos/_ProjetoLovable/AppMusica - DJ/Copilot/local_library
+    volumes:
+      - ../services/ms-dj-bridge:/app
+      - ../local_library/music:/data/music
+      # Aqui será salvo o rekordbox.xml e as playlists .m3u8
+      - ../local_library/dj_export:/data/dj_export
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - dj_network
+
+networks:
+  dj_network:
+    driver: bridge
+
+volumes:
+  redis_data:
+  postgres_data:
