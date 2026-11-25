@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import { Disc3 } from 'lucide-react';
-import type { LocalTrack, DownloadJob } from './types';
+import type { DownloadJob } from './types';
 import { DownloadPanel } from './components/DownloadPanel';
 import { LibraryPanel } from './components/LibraryPanel';
 
@@ -25,21 +25,34 @@ function mergeJob(prev: DownloadJob | undefined, incoming: DownloadJob): Downloa
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<'download' | 'library'>('download');
-  const [storageFilter, setStorageFilter] = useState('all');
-  const [localTracks, setLocalTracks] = useState<LocalTrack[]>([]);
   const [downloads, setDownloads] = useState<Record<string, DownloadJob>>({});
+  const [libraryTotal, setLibraryTotal] = useState(0);
+  const [libraryRefreshKey, setLibraryRefreshKey] = useState(0);
 
-  const fetchLibrary = async (searchTerm = '', source = storageFilter) => {
+  const refreshLibraryTotal = async () => {
     try {
-      const params = new URLSearchParams({ q: searchTerm, source });
-      const res = await fetch(`${GATEWAY_URL}/api/library?${params}`);
+      const res = await fetch(`${GATEWAY_URL}/api/library/stats`);
       const data = await res.json();
-      if (res.ok && Array.isArray(data.tracks)) {
-        setLocalTracks(data.tracks);
-      }
-    } catch (err) {
-      console.error('Erro ao carregar biblioteca:', err);
+      if (res.ok && typeof data.total === 'number') setLibraryTotal(data.total);
+    } catch {
+      // gateway ou ms-storage fora do ar: mantém o último valor
     }
+  };
+
+  /** Quando um download termina, indexa o arquivo (ou a pasta do mix) e atualiza a biblioteca. */
+  const indexDownloaded = async (filePath?: string) => {
+    if (!filePath) return;
+    try {
+      await fetch(`${GATEWAY_URL}/api/library/index-path`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: filePath }),
+      });
+    } catch {
+      // se falhar, o "Atualizar biblioteca" resolve depois
+    }
+    await refreshLibraryTotal();
+    setLibraryRefreshKey((key) => key + 1);
   };
 
   useEffect(() => {
@@ -64,7 +77,7 @@ export default function App() {
             ...prev,
             [data.job_id]: mergeJob(prev[data.job_id], data),
           }));
-          if (data.status === 'completed') fetchLibrary();
+          if (data.status === 'completed') void indexDownloaded(data.file_path);
         } catch (err) {
           console.error('Erro WS:', err);
         }
@@ -80,7 +93,7 @@ export default function App() {
     };
 
     connectWs();
-    fetchLibrary();
+    void refreshLibraryTotal();
 
     return () => {
       disposed = true;
@@ -113,17 +126,14 @@ export default function App() {
             </button>
             <button
               type="button"
-              onClick={() => {
-                setActiveTab('library');
-                fetchLibrary('', storageFilter);
-              }}
+              onClick={() => setActiveTab('library')}
               className={`px-4 py-1.5 rounded-md text-sm font-medium transition flex items-center gap-2 ${
                 activeTab === 'library' ? 'bg-emerald-500 text-zinc-950' : 'text-zinc-400 hover:text-zinc-100'
               }`}
             >
               <span>Biblioteca DJ</span>
               <span className="text-xs px-1.5 py-0.5 rounded-full bg-zinc-800 text-zinc-300">
-                {localTracks.length}
+                {libraryTotal.toLocaleString('pt-BR')}
               </span>
             </button>
           </nav>
@@ -135,10 +145,9 @@ export default function App() {
           <DownloadPanel gatewayUrl={GATEWAY_URL} downloads={downloads} setDownloads={setDownloads} />
         ) : (
           <LibraryPanel
-            tracks={localTracks}
-            storageFilter={storageFilter}
-            setStorageFilter={setStorageFilter}
-            onSearch={fetchLibrary}
+            gatewayUrl={GATEWAY_URL}
+            refreshKey={libraryRefreshKey}
+            onLibraryChanged={refreshLibraryTotal}
           />
         )}
       </main>
