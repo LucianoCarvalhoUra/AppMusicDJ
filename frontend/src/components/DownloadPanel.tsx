@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -9,6 +9,7 @@ import {
   Link2,
   ListMusic,
   Loader2,
+  RefreshCw,
   Search,
   Terminal,
   X,
@@ -20,7 +21,6 @@ const BAT_OPTIONS = [
   { value: '1', label: '1. Download Video [ Best Quality MP4 ]' },
   { value: '3', label: '3. Download Audio [ MP3 - Alta Qualidade ]' },
   { value: '4', label: '4. Download Playlist [ Audio MP3 ]' },
-  { value: '7', label: '7. Check Updates [ Atualizar yt-dlp ]' },
   { value: '9', label: '9. Dividir mix/vídeo em faixas [ 1 MP3 por faixa ]' },
 ];
 
@@ -28,6 +28,11 @@ const OPTION_HINTS: Record<string, string> = {
   '9': 'Para mixes e sets em um único vídeo. Clique em "Buscar faixas" para ver a lista, edite os nomes, desmarque as que não quiser e baixe. Cada faixa vira um MP3 numerado, numa subpasta com o nome do mix.',
   '4': 'Use com links de playlist do YouTube (com list=...). Para um vídeo único de mix, use a opção 9.',
 };
+
+// Opções que aceitam vários links de uma vez
+const MULTI_OPTIONS = ['1', '3', '4'];
+const MAX_LINKS = 50;
+const UPDATE_LABEL = 'Atualizando yt-dlp';
 
 const STATUS_META: Record<DownloadStatus, { label: string; text: string; bar: string }> = {
   queued: { label: 'Na fila', text: 'text-zinc-400', bar: 'bg-zinc-600' },
@@ -49,6 +54,11 @@ interface TracksPreview {
   mixTitle: string;
   duration: number;
   hasChapters: boolean;
+}
+
+interface CreatedJob {
+  job_id: string;
+  track?: string;
 }
 
 function extractDetail(data: unknown): string {
@@ -111,6 +121,33 @@ function parseTracklist(text: string, duration: number): TrackRow[] {
       selected: true,
     };
   });
+}
+
+/** Separa links colados em linhas ou separados por espaço. Ignora o que não for http(s) e remove repetidos. */
+function parseLinks(text: string): { links: string[]; ignored: number; duplicates: number } {
+  const tokens = text
+    .split(/\s+/)
+    .map((token) => token.trim().replace(/[,;]+$/, ''))
+    .filter(Boolean);
+
+  const seen = new Set<string>();
+  const links: string[] = [];
+  let ignored = 0;
+  let duplicates = 0;
+
+  for (const token of tokens) {
+    if (/^https?:\/\/\S+$/i.test(token)) {
+      if (seen.has(token)) {
+        duplicates += 1;
+      } else {
+        seen.add(token);
+        links.push(token);
+      }
+    } else {
+      ignored += 1;
+    }
+  }
+  return { links, ignored, duplicates };
 }
 
 function JobCard({ job, onRemove }: { job: DownloadJob; onRemove: (id: string) => void }) {
@@ -185,10 +222,14 @@ interface Props {
 
 export function DownloadPanel({ gatewayUrl, downloads, setDownloads }: Props) {
   const [urlInput, setUrlInput] = useState('');
+  const [multiMode, setMultiMode] = useState(false);
+  const [urlsText, setUrlsText] = useState('');
   const [selectedOption, setSelectedOption] = useState('3');
   const [outputDir, setOutputDir] = useState(() => localStorage.getItem('dj_output_dir') || '');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isUpdating, setIsUpdating] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
+  const [ytdlpVersion, setYtdlpVersion] = useState('');
 
   // Opção 9: prévia e edição das faixas
   const [tracks, setTracks] = useState<TrackRow[]>([]);
@@ -198,14 +239,50 @@ export function DownloadPanel({ gatewayUrl, downloads, setDownloads }: Props) {
   const [manualOpen, setManualOpen] = useState(false);
   const [manualText, setManualText] = useState('');
 
-  const isUpdate = selectedOption === '7';
+  const jobList = Object.values(downloads).slice().reverse(); // mais recentes primeiro
+  const hasFinished = jobList.some((j) => j.status === 'completed' || j.status === 'error');
+  const hasRunning = jobList.some((j) => j.status !== 'completed' && j.status !== 'error');
+  const updatesDone = jobList.filter((j) => j.track_label === UPDATE_LABEL && j.status === 'completed').length;
+
   const isSplit = selectedOption === '9';
+  const supportsMulti = MULTI_OPTIONS.includes(selectedOption);
+  const useMulti = multiMode && supportsMulti;
+  const parsed = useMemo(() => parseLinks(urlsText), [urlsText]);
   const hasTracks = isSplit && tracks.length > 0;
   const selectedCount = tracks.filter((t) => t.selected).length;
   const busy = isSubmitting || isLoadingPreview;
-  const canSubmit =
-    !busy && (isUpdate || (hasTracks ? selectedCount > 0 : urlInput.trim().length > 0));
+  const tooManyLinks = parsed.links.length > MAX_LINKS;
+
+  let canSubmit: boolean;
+  if (useMulti) {
+    canSubmit = !busy && parsed.links.length > 0 && !tooManyLinks;
+  } else if (hasTracks) {
+    canSubmit = !busy && selectedCount > 0;
+  } else {
+    canSubmit = !busy && urlInput.trim().length > 0;
+  }
   const optionHint = OPTION_HINTS[selectedOption];
+
+  // Versão do yt-dlp instalada (atualiza depois de uma atualização concluída)
+  useEffect(() => {
+    let cancelled = false;
+    fetch(`${gatewayUrl}/api/download/ytdlp-version`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!cancelled && data?.version) setYtdlpVersion(String(data.version));
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [gatewayUrl, updatesDone]);
+
+  const describeError = (err: unknown, fallback: string): string => {
+    if (err instanceof TypeError) {
+      return `Não foi possível conectar ao gateway em ${gatewayUrl}. Verifique se ele está rodando.`;
+    }
+    return err instanceof Error ? err.message : fallback;
+  };
 
   const resetPreview = () => {
     setTracks([]);
@@ -227,8 +304,13 @@ export function DownloadPanel({ gatewayUrl, downloads, setDownloads }: Props) {
 
   const handlePaste = async () => {
     try {
-      const text = await navigator.clipboard.readText();
-      if (text) handleUrlChange(text.trim());
+      const text = (await navigator.clipboard.readText()).trim();
+      if (!text) return;
+      if (useMulti) {
+        setUrlsText((prev) => (prev.trim() ? `${prev.trimEnd()}\n${text}` : text));
+      } else {
+        handleUrlChange(text);
+      }
     } catch {
       setErrorMessage('Não foi possível ler a área de transferência. Use Ctrl+V para colar o link.');
     }
@@ -247,15 +329,9 @@ export function DownloadPanel({ gatewayUrl, downloads, setDownloads }: Props) {
         localStorage.setItem('dj_output_dir', data.path);
       }
     } catch (error) {
-      if (error instanceof TypeError) {
-        setErrorMessage(`Não foi possível conectar ao gateway em ${gatewayUrl}. Verifique se ele está rodando.`);
-      } else {
-        setErrorMessage(
-          error instanceof Error
-            ? error.message
-            : 'Não foi possível abrir o seletor de pastas. Digite o caminho manualmente.'
-        );
-      }
+      setErrorMessage(
+        describeError(error, 'Não foi possível abrir o seletor de pastas. Digite o caminho manualmente.')
+      );
     }
   };
 
@@ -275,6 +351,40 @@ export function DownloadPanel({ gatewayUrl, downloads, setDownloads }: Props) {
       return null;
     }
     return url;
+  };
+
+  const postDownload = async (payload: Record<string, unknown>): Promise<CreatedJob[]> => {
+    const res = await fetch(`${gatewayUrl}/api/download`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(friendlyHttpError(res.status, extractDetail(data)));
+
+    if (Array.isArray(data.jobs) && data.jobs.length > 0) return data.jobs as CreatedJob[];
+    if (data.job_id) return [{ job_id: data.job_id, track: data.track }];
+    return [];
+  };
+
+  const registerJobs = (created: CreatedJob[], fallbackLabel: string) => {
+    if (created.length === 0) return;
+    setDownloads((prev) => {
+      const next = { ...prev };
+      for (const item of created) {
+        // Se o WebSocket já entregou algo deste job, o que existe vence (evita a barra voltar a 0%)
+        const existing: DownloadJob | undefined = next[item.job_id];
+        next[item.job_id] =
+          existing ?? {
+            job_id: item.job_id,
+            track_label: item.track || fallbackLabel,
+            status: 'queued',
+            progress: 0,
+            message: 'Na fila...',
+          };
+      }
+      return next;
+    });
   };
 
   const handleLoadTracks = async () => {
@@ -305,24 +415,20 @@ export function DownloadPanel({ gatewayUrl, downloads, setDownloads }: Props) {
       );
       setManualOpen(chapters.length === 0);
     } catch (err) {
-      if (err instanceof TypeError) {
-        setErrorMessage(`Não foi possível conectar ao gateway em ${gatewayUrl}. Verifique se ele está rodando.`);
-      } else {
-        setErrorMessage(err instanceof Error ? err.message : 'Falha ao buscar as faixas do vídeo.');
-      }
+      setErrorMessage(describeError(err, 'Falha ao buscar as faixas do vídeo.'));
     } finally {
       setIsLoadingPreview(false);
     }
   };
 
   const handleApplyManualList = () => {
-    const parsed = parseTracklist(manualText, preview?.duration ?? 0);
-    if (parsed.length === 0) {
+    const parsedTracks = parseTracklist(manualText, preview?.duration ?? 0);
+    if (parsedTracks.length === 0) {
       setErrorMessage('Não encontrei tempos no texto. Use uma linha por faixa, como: 0:00 Artista - Música');
       return;
     }
     setErrorMessage('');
-    setTracks(parsed);
+    setTracks(parsedTracks);
     setManualOpen(false);
   };
 
@@ -345,68 +451,71 @@ export function DownloadPanel({ gatewayUrl, downloads, setDownloads }: Props) {
       return;
     }
 
-    const url = urlInput.trim();
-    if (!isUpdate && !validateUrl()) return;
+    let payload: Record<string, unknown>;
+    let fallbackLabel: string;
 
-    const chosen = tracks.filter((t) => t.selected);
-    if (isSplit && chosen.length === 0) {
-      setErrorMessage('Selecione ao menos uma faixa para baixar.');
-      return;
+    if (useMulti) {
+      if (parsed.links.length === 0) {
+        setErrorMessage('Cole ao menos um link válido (começando com http:// ou https://).');
+        return;
+      }
+      if (tooManyLinks) {
+        setErrorMessage(`Limite de ${MAX_LINKS} links por envio. Remova alguns e tente de novo.`);
+        return;
+      }
+      payload = { urls: parsed.links, option: selectedOption, output_dir: outputDir.trim() || null };
+      fallbackLabel = `Opção ${selectedOption}`;
+    } else {
+      const url = validateUrl();
+      if (!url) return;
+      payload = { url, option: selectedOption, output_dir: outputDir.trim() || null };
+      fallbackLabel = url;
+
+      if (isSplit) {
+        const chosen = tracks.filter((t) => t.selected);
+        if (chosen.length === 0) {
+          setErrorMessage('Selecione ao menos uma faixa para baixar.');
+          return;
+        }
+        payload.mix_title = folderName.trim() || preview?.mixTitle || '';
+        payload.tracks = chosen.map((t) => ({
+          index: t.index,
+          title: t.title.trim() || `Faixa ${String(t.index).padStart(2, '0')}`,
+          start: t.start,
+          end: t.end,
+        }));
+        fallbackLabel = folderName.trim() || url;
+      }
     }
 
     setIsSubmitting(true);
     try {
-      const res = await fetch(`${gatewayUrl}/api/download`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          url,
-          option: selectedOption,
-          output_dir: outputDir.trim() || null,
-          ...(isSplit
-            ? {
-                mix_title: folderName.trim() || preview?.mixTitle || '',
-                tracks: chosen.map((t) => ({
-                  index: t.index,
-                  title: t.title.trim() || `Faixa ${String(t.index).padStart(2, '0')}`,
-                  start: t.start,
-                  end: t.end,
-                })),
-              }
-            : {}),
-        }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(friendlyHttpError(res.status, extractDetail(data)));
-
-      if (data.job_id) {
-        const label = (isSplit && folderName.trim()) || data.track || url || `Opção ${selectedOption}`;
-        setDownloads((prev) => {
-          // Se o WebSocket já entregou algo deste job, o que existe vence (evita a barra voltar a 0%)
-          const existing: DownloadJob | undefined = prev[data.job_id];
-          return {
-            ...prev,
-            [data.job_id]:
-              existing ?? {
-                job_id: data.job_id,
-                track_label: label,
-                status: 'queued',
-                progress: 0,
-                message: 'Na fila...',
-              },
-          };
-        });
-        if (!isUpdate) setUrlInput('');
-        if (isSplit) resetPreview();
-      }
-    } catch (err) {
-      if (err instanceof TypeError) {
-        setErrorMessage(`Não foi possível conectar ao gateway em ${gatewayUrl}. Verifique se ele está rodando.`);
+      const created = await postDownload(payload);
+      registerJobs(created, fallbackLabel);
+      if (useMulti) {
+        setUrlsText('');
       } else {
-        setErrorMessage(err instanceof Error ? err.message : 'Falha ao iniciar o download.');
+        setUrlInput('');
       }
+      if (isSplit) resetPreview();
+    } catch (err) {
+      setErrorMessage(describeError(err, 'Falha ao iniciar o download.'));
     } finally {
       setIsSubmitting(false);
+    }
+  };
+
+  const handleUpdateYtdlp = async () => {
+    if (busy || isUpdating || hasRunning) return;
+    setErrorMessage('');
+    setIsUpdating(true);
+    try {
+      const created = await postDownload({ option: '7', url: '' });
+      registerJobs(created, UPDATE_LABEL);
+    } catch (err) {
+      setErrorMessage(describeError(err, 'Falha ao atualizar o yt-dlp.'));
+    } finally {
+      setIsUpdating(false);
     }
   };
 
@@ -424,13 +533,11 @@ export function DownloadPanel({ gatewayUrl, downloads, setDownloads }: Props) {
     );
   };
 
-  const jobList = Object.values(downloads).slice().reverse(); // mais recentes primeiro
-  const hasFinished = jobList.some((j) => j.status === 'completed' || j.status === 'error');
-
   let submitLabel = `Iniciar Download (Opção ${selectedOption})`;
   let SubmitIcon = Download;
-  if (isUpdate) {
-    submitLabel = 'Atualizar yt-dlp';
+  if (useMulti) {
+    const n = parsed.links.length;
+    submitLabel = `Baixar ${n} link${n === 1 ? '' : 's'} (Opção ${selectedOption})`;
   } else if (isSplit && !hasTracks) {
     submitLabel = isLoadingPreview ? 'Buscando faixas...' : 'Buscar faixas';
     SubmitIcon = Search;
@@ -443,27 +550,76 @@ export function DownloadPanel({ gatewayUrl, downloads, setDownloads }: Props) {
       <form onSubmit={handleTriggerDownload} className="bg-zinc-900/60 border border-zinc-800 rounded-xl p-6 space-y-4">
         <div className="grid grid-cols-1 md:grid-cols-12 gap-4">
           <div className="md:col-span-7">
-            <label className="block text-xs text-zinc-400 mb-1.5">Link da Música / Playlist</label>
-            <div className="relative flex items-center">
-              <Link2 className="w-4 h-4 text-zinc-500 absolute left-3" />
-              <input
-                type="text"
-                value={urlInput}
-                onChange={(e) => handleUrlChange(e.target.value)}
-                disabled={isUpdate}
-                placeholder={isUpdate ? 'Não é necessário link para atualizar' : 'Cole aqui o link...'}
-                className="w-full bg-zinc-950 border border-zinc-800 rounded-lg pl-9 pr-20 py-2.5 text-sm focus:outline-none focus:border-emerald-500 disabled:opacity-50"
-              />
-              <button
-                type="button"
-                onClick={handlePaste}
-                disabled={isUpdate}
-                className="absolute right-2 px-2.5 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-xs text-zinc-300 flex items-center gap-1 disabled:opacity-50"
-              >
-                <ClipboardPaste className="w-3.5 h-3.5" />
-                Colar
-              </button>
+            <div className="flex items-center justify-between mb-1.5">
+              <label className="block text-xs text-zinc-400">
+                {useMulti ? 'Links (um por linha)' : 'Link da Música / Playlist'}
+              </label>
+              {supportsMulti && (
+                <label className="flex items-center gap-2 text-xs text-zinc-400 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={multiMode}
+                    onChange={(e) => setMultiMode(e.target.checked)}
+                    className="h-3.5 w-3.5 accent-emerald-500"
+                  />
+                  Vários links
+                </label>
+              )}
             </div>
+
+            {useMulti ? (
+              <div className="space-y-1.5">
+                <div className="relative">
+                  <textarea
+                    value={urlsText}
+                    onChange={(e) => setUrlsText(e.target.value)}
+                    rows={5}
+                    placeholder={'Cole um link por linha:\nhttps://www.youtube.com/watch?v=...\nhttps://www.youtube.com/watch?v=...'}
+                    className="w-full bg-zinc-950 border border-zinc-800 rounded-lg pl-3 pr-20 py-2.5 text-sm font-mono focus:outline-none focus:border-emerald-500"
+                  />
+                  <button
+                    type="button"
+                    onClick={handlePaste}
+                    className="absolute right-2 top-2 px-2.5 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-xs text-zinc-300 flex items-center gap-1"
+                  >
+                    <ClipboardPaste className="w-3.5 h-3.5" />
+                    Colar
+                  </button>
+                </div>
+                <p className="text-xs text-zinc-500">
+                  <span className={parsed.links.length > 0 ? 'text-emerald-400' : ''}>
+                    {parsed.links.length} link{parsed.links.length === 1 ? '' : 's'} válido
+                    {parsed.links.length === 1 ? '' : 's'}
+                  </span>
+                  {parsed.duplicates > 0 && ` • ${parsed.duplicates} repetido(s) removido(s)`}
+                  {parsed.ignored > 0 && (
+                    <span className="text-amber-300/90"> • {parsed.ignored} item(ns) ignorado(s) (não é link)</span>
+                  )}
+                  {tooManyLinks && (
+                    <span className="text-red-300"> • máximo de {MAX_LINKS} links por envio</span>
+                  )}
+                </p>
+              </div>
+            ) : (
+              <div className="relative flex items-center">
+                <Link2 className="w-4 h-4 text-zinc-500 absolute left-3" />
+                <input
+                  type="text"
+                  value={urlInput}
+                  onChange={(e) => handleUrlChange(e.target.value)}
+                  placeholder="Cole aqui o link..."
+                  className="w-full bg-zinc-950 border border-zinc-800 rounded-lg pl-9 pr-20 py-2.5 text-sm focus:outline-none focus:border-emerald-500"
+                />
+                <button
+                  type="button"
+                  onClick={handlePaste}
+                  className="absolute right-2 px-2.5 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-xs text-zinc-300 flex items-center gap-1"
+                >
+                  <ClipboardPaste className="w-3.5 h-3.5" />
+                  Colar
+                </button>
+              </div>
+            )}
           </div>
 
           <div className="md:col-span-5">
@@ -621,15 +777,13 @@ export function DownloadPanel({ gatewayUrl, downloads, setDownloads }: Props) {
               type="text"
               value={outputDir}
               onChange={(e) => handleOutputDirChange(e.target.value)}
-              disabled={isUpdate}
               placeholder="Ex: C:\Users\lucia\Music\Sets_DJ (ou clique em Procurar)"
-              className="flex-1 bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:border-emerald-500 disabled:opacity-50"
+              className="flex-1 bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:border-emerald-500"
             />
             <button
               type="button"
               onClick={handleBrowseFolder}
-              disabled={isUpdate}
-              className="px-4 py-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs font-medium flex items-center gap-2 shrink-0 disabled:opacity-50"
+              className="px-4 py-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs font-medium flex items-center gap-2 shrink-0"
             >
               <FolderOpen className="w-4 h-4 text-emerald-400" />
               Procurar...
@@ -637,7 +791,25 @@ export function DownloadPanel({ gatewayUrl, downloads, setDownloads }: Props) {
           </div>
         </div>
 
-        <div className="flex justify-end pt-3 border-t border-zinc-800">
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-zinc-800">
+          <div className="flex items-center gap-3 text-xs text-zinc-500">
+            <button
+              type="button"
+              onClick={handleUpdateYtdlp}
+              disabled={busy || isUpdating || hasRunning}
+              title={
+                hasRunning
+                  ? 'Aguarde os downloads terminarem para atualizar'
+                  : 'Baixa a versão mais recente do yt-dlp (use se os downloads começarem a falhar)'
+              }
+              className="flex items-center gap-1.5 text-zinc-400 hover:text-zinc-100 disabled:opacity-40 disabled:hover:text-zinc-400"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isUpdating ? 'animate-spin' : ''}`} />
+              Atualizar yt-dlp
+            </button>
+            {ytdlpVersion && <span className="font-mono">v{ytdlpVersion}</span>}
+          </div>
+
           <button
             type="submit"
             disabled={!canSubmit}

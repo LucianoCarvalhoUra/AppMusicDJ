@@ -18,7 +18,7 @@ from mutagen.id3 import ID3, ID3NoHeaderError, TALB, TIT2, TPE1, TRCK
 from pydantic import BaseModel, model_validator
 from redis.exceptions import RedisError
 
-app = FastAPI(title="MS-Downloader", version="3.6.0")
+app = FastAPI(title="MS-Downloader", version="3.7.0")
 logger = logging.getLogger("ms-downloader")
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -46,7 +46,12 @@ ALLOWED_ORIGINS = [
 SPLIT_OPTION = "9"
 ALLOWED_OPTIONS = {"1", "3", "4", "7", "9"}
 AUDIO_OPTIONS = {"3", "4", "9"}
+MULTI_OPTIONS = {"1", "3", "4"}  # opções que aceitam vários links de uma vez
 MAX_TRACKS = 300
+MAX_LINKS = 50
+
+# Quantos downloads rodam ao mesmo tempo; os demais ficam "aguardando vaga".
+MAX_PARALLEL_DOWNLOADS = max(1, int(os.getenv("MAX_PARALLEL_DOWNLOADS", "2")))
 
 # Depois de separar as faixas, o MP3 do mix completo é descartado.
 # Troque para True se quiser guardar o mix inteiro também.
@@ -57,6 +62,17 @@ SUBPROCESS_ENV = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"}
 
 JOBS: dict[str, dict] = {}
 redis_client = redis.from_url(REDIS_URL, decode_responses=True) if REDIS_URL else None
+
+_download_slots: Optional[asyncio.Semaphore] = None
+
+
+def get_download_slots() -> asyncio.Semaphore:
+    """Cria o semáforo dentro do loop em execução (evita problemas em versões antigas do Python)."""
+    global _download_slots
+    if _download_slots is None:
+        _download_slots = asyncio.Semaphore(MAX_PARALLEL_DOWNLOADS)
+    return _download_slots
+
 
 app.add_middleware(
     CORSMiddleware,
@@ -83,6 +99,8 @@ RESERVED_WINDOWS_NAMES = {"CON", "PRN", "AUX", "NUL"} | {f"COM{i}" for i in rang
     f"LPT{i}" for i in range(1, 10)
 }
 
+UPDATE_LABEL = "Atualizando yt-dlp"
+
 # (trechos em minúsculas procurados no log, mensagem amigável)
 ERROR_HINTS: list[tuple[tuple[str, ...], str]] = [
     (("private video", "video unavailable", "this video is unavailable", "has been removed"),
@@ -90,9 +108,9 @@ ERROR_HINTS: list[tuple[tuple[str, ...], str]] = [
     (("confirm your age", "age-restricted", "age restricted"),
      "O vídeo tem restrição de idade e não pôde ser baixado."),
     (("not a bot", "sign in to confirm"),
-     "O YouTube pediu verificação anti-robô. Atualize o yt-dlp (opção 7) e tente novamente."),
+     "O YouTube pediu verificação anti-robô. Use o botão \"Atualizar yt-dlp\" e tente novamente."),
     (("http error 403", "http error 429", "too many requests"),
-     "O YouTube recusou ou limitou a requisição. Aguarde alguns minutos e atualize o yt-dlp (opção 7)."),
+     "O YouTube recusou ou limitou a requisição. Aguarde alguns minutos e use o botão \"Atualizar yt-dlp\"."),
     (("unsupported url",),
      "Link não suportado. Use o link de um vídeo ou playlist válido."),
     (("is not a valid url", "invalid url"),
@@ -119,6 +137,7 @@ class TrackSpec(BaseModel):
 
 class BatchJobRequest(BaseModel):
     url: str = ""
+    urls: Optional[list[str]] = None
     option: str = "3"
     output_dir: Optional[str] = None
     tracks: Optional[list[TrackSpec]] = None
@@ -154,6 +173,11 @@ def validate_url(url: str) -> str:
     return url
 
 
+def clean_url_list(urls: Optional[list[str]]) -> list[str]:
+    """Remove vazios e repetidos, mantendo a ordem."""
+    return list(dict.fromkeys(u.strip() for u in (urls or []) if u and u.strip()))
+
+
 def validate_request(req: BatchJobRequest) -> None:
     if req.option not in ALLOWED_OPTIONS:
         raise HTTPException(
@@ -161,8 +185,21 @@ def validate_request(req: BatchJobRequest) -> None:
             detail="Modo de download não suportado. Use 1 (vídeo), 3 (MP3), 4 (playlist MP3), 7 (atualizar) ou 9 (dividir em faixas).",
         )
 
-    if req.option != "7":
+    if req.urls is not None:
+        if req.option not in MULTI_OPTIONS:
+            raise HTTPException(status_code=422, detail="Vários links só funcionam nas opções 1, 3 e 4.")
+        if req.tracks is not None:
+            raise HTTPException(status_code=422, detail="Não é possível combinar vários links com lista de faixas.")
+        cleaned = clean_url_list(req.urls)
+        if not cleaned:
+            raise HTTPException(status_code=422, detail="Informe ao menos um link.")
+        if len(cleaned) > MAX_LINKS:
+            raise HTTPException(status_code=422, detail=f"Limite de {MAX_LINKS} links por envio.")
+        for link in cleaned:
+            validate_url(link)
+    elif req.option != "7":
         validate_url(req.url)
+
     if req.output_dir and any(ch in req.output_dir for ch in ('"', "\n", "\r", "\x00")):
         raise HTTPException(status_code=422, detail="A pasta de destino contém caracteres inválidos.")
 
@@ -495,6 +532,22 @@ def fetch_chapters(url: str) -> dict:
     }
 
 
+def read_ytdlp_version() -> str:
+    exe = str(YTDLP_PATH) if YTDLP_PATH.exists() else "yt-dlp"
+    proc = subprocess.run(
+        [exe, "--version"],
+        cwd=str(BASE_DIR),
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="ignore",
+        timeout=20,
+        creationflags=CREATION_FLAGS,
+    )
+    return proc.stdout.strip()
+
+
 # ---------------------------------------------------------------------------
 # Opção 9 com lista de faixas: baixa o mix uma vez e corta com o ffmpeg
 # ---------------------------------------------------------------------------
@@ -646,7 +699,7 @@ async def run_batch_process(job_id: str, req: BatchJobRequest) -> None:
     is_update = req.option == "7"
     is_split = req.option == SPLIT_OPTION
     state = {
-        "label": "Atualizando yt-dlp" if is_update else (req.url.strip() or f"Opção {req.option}"),
+        "label": UPDATE_LABEL if is_update else (req.url.strip() or f"Opção {req.option}"),
         "idx": 1,
         "total": 1,
         "best": 1.0,
@@ -809,11 +862,14 @@ async def run_batch_process(job_id: str, req: BatchJobRequest) -> None:
                 return
 
         # ---------- Fluxo padrão (opções 1, 3, 4, 7 e 9 sem capítulos) ----------
+        # Primeiro usa o caminho que o próprio yt-dlp informou no log. Isso evita pegar
+        # arquivos de outros downloads que rodam em paralelo na mesma pasta.
         produced: dict[str, Path] = {}
         for p in detected_files:
             if p.exists():
                 produced[str(p)] = p
-        if expected_ext:
+        # Só recorre à data de modificação se o log não revelou nenhum arquivo.
+        if not produced and expected_ext:
             for p in target_dir.glob(f"*{expected_ext}"):
                 try:
                     if p.stat().st_mtime >= started_at:
@@ -868,6 +924,16 @@ async def run_batch_process(job_id: str, req: BatchJobRequest) -> None:
         )
 
 
+async def run_job_queued(job_id: str, req: BatchJobRequest) -> None:
+    """Respeita o limite de downloads simultâneos; os demais aguardam vaga."""
+    slots = get_download_slots()
+    if slots.locked():
+        label = UPDATE_LABEL if req.option == "7" else (req.url.strip() or f"Opção {req.option}")
+        await publish_progress(job_id, label, "queued", 0.0, "Aguardando vaga na fila...")
+    async with slots:
+        await run_batch_process(job_id, req)
+
+
 @app.get("/health")
 async def health():
     return {
@@ -875,6 +941,7 @@ async def health():
         "bat_found": BAT_PATH.exists(),
         "ffmpeg_found": FFMPEG_PATH.exists(),
         "output_dir": str(DEFAULT_OUTPUT_DIR),
+        "max_parallel_downloads": MAX_PARALLEL_DOWNLOADS,
     }
 
 
@@ -882,26 +949,48 @@ async def health():
 @app.post("/download/start")
 async def start_download(req: BatchJobRequest, background_tasks: BackgroundTasks):
     validate_request(req)
-    job_id = uuid.uuid4().hex
-    label = "Atualizando yt-dlp" if req.option == "7" else (req.url.strip() or f"Opção {req.option}")
 
-    JOBS[job_id] = {
-        "job_id": job_id,
-        "track_label": label,
-        "status": "queued",
-        "progress": 0.0,
-        "message": "Na fila...",
-        "detail": "",
-        "file_path": "",
+    urls = clean_url_list(req.urls) if req.urls is not None else [req.url.strip()]
+
+    created: list[dict] = []
+    for link in urls:
+        job_req = req.model_copy(update={"url": link, "urls": None})
+        job_id = uuid.uuid4().hex
+        label = UPDATE_LABEL if req.option == "7" else (link or f"Opção {req.option}")
+
+        JOBS[job_id] = {
+            "job_id": job_id,
+            "track_label": label,
+            "status": "queued",
+            "progress": 0.0,
+            "message": "Na fila...",
+            "detail": "",
+            "file_path": "",
+        }
+        background_tasks.add_task(run_job_queued, job_id, job_req)
+        created.append({"job_id": job_id, "track": label})
+
+    return {
+        "status": "started",
+        "job_id": created[0]["job_id"],
+        "track": created[0]["track"],
+        "jobs": created,
     }
-    background_tasks.add_task(run_batch_process, job_id, req)
-    return {"job_id": job_id, "status": "started", "track": label}
 
 
 @app.get("/download/chapters")
 async def download_chapters(url: str):
     clean_url = validate_url(url)
     return await asyncio.to_thread(fetch_chapters, clean_url)
+
+
+@app.get("/download/ytdlp-version")
+async def ytdlp_version():
+    try:
+        version = await asyncio.to_thread(read_ytdlp_version)
+    except (OSError, subprocess.SubprocessError):
+        version = ""
+    return {"version": version}
 
 
 @app.get("/download/status/{job_id}")
