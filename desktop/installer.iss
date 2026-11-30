@@ -15,7 +15,7 @@ DisableProgramGroupPage=yes
 OutputDir=output
 OutputBaseFilename=AppMusicDJ-Setup-{#AppVersion}
 SetupIconFile=assets\app.ico
-UninstallDisplayIcon={app}\DJCrateManager.exe
+UninstallDisplayIcon={app}\AppMusicDJ.exe
 Compression=lzma2/max
 SolidCompression=yes
 LZMAUseSeparateProcess=yes
@@ -34,20 +34,21 @@ Name: "brazilianportuguese"; MessagesFile: "compiler:Languages\BrazilianPortugue
 Name: "desktopicon"; Description: "Criar atalho na Área de Trabalho"; Flags: unchecked
 
 [Files]
-Source: "dist\DJCrateManager\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion
+Source: "dist\AppMusicDJ\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion
 
 [Icons]
-Name: "{autoprograms}\AppMusicDJ"; Filename: "{app}\DJCrateManager.exe"
-Name: "{autodesktop}\AppMusicDJ"; Filename: "{app}\DJCrateManager.exe"; Tasks: desktopicon
+Name: "{autoprograms}\AppMusicDJ"; Filename: "{app}\AppMusicDJ.exe"
+Name: "{autodesktop}\AppMusicDJ"; Filename: "{app}\AppMusicDJ.exe"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\DJCrateManager.exe"; Description: "Abrir o AppMusicDJ"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\AppMusicDJ.exe"; Description: "Abrir o AppMusicDJ"; Flags: nowait postinstall skipifsilent runasoriginaluser
 
 [Code]
 function InitializeSetup(): Boolean;
 var
   ResultCode: Integer;
 begin
+  Exec('taskkill.exe', '/F /IM AppMusicDJ.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Exec('taskkill.exe', '/F /IM DJCrateManager.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Sleep(500);
   Result := True;

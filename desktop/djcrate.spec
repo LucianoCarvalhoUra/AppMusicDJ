@@ -1,6 +1,5 @@
 # -*- mode: python ; coding: utf-8 -*-
-# PyInstaller: gera dist/DJCrateManager/DJCrateManager.exe (modo "pasta", mais confiável com antivírus
-# do que o modo "um arquivo só").
+# PyInstaller: gera dist/AppMusicDJ/AppMusicDJ.exe
 import os
 
 from PyInstaller.utils.hooks import collect_submodules
@@ -24,34 +23,7 @@ a = Analysis(
     hiddenimports=hiddenimports,
     hookspath=[],
     runtime_hooks=[],
-    excludes=["pytest", "IPython", "matplotlib", "numpy", "pandas"],
-    noarchive=False,
-)
-pyz = PYZ(a.pure)
-
-exe = EXE(
-    pyz,
-    a.scripts,
-    [],
-    exclude_binaries=True,
-    name="DJCrateManager",
-    debug=False,
-    strip=False,
-    upx=False,
-    console=False,  # sem janela preta; o app fica na bandeja do Windows
-    icon="assets/app.ico",
-)
-
-coll = COLLECT(
-    exe,
-    a.binaries,
-    a.datas,
-    strip=False,
-    upx=False,
-    name="DJCrateManager",
-)
-
-excludes=[
+    excludes=[
         "pytest",
         "IPython",
         "matplotlib",
@@ -68,3 +40,28 @@ excludes=[
         "pip",
         "ensurepip",
     ],
+    noarchive=False,
+)
+pyz = PYZ(a.pure)
+
+exe = EXE(
+    pyz,
+    a.scripts,
+    [],
+    exclude_binaries=True,
+    name="AppMusicDJ",
+    debug=False,
+    strip=False,
+    upx=False,
+    console=False,  # sem janela preta; o app fica na bandeja do Windows
+    icon="assets/app.ico",
+)
+
+coll = COLLECT(
+    exe,
+    a.binaries,
+    a.datas,
+    strip=False,
+    upx=False,
+    name="AppMusicDJ",
+)

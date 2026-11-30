@@ -1,13 +1,6 @@
 <#
 .SYNOPSIS
-  Gera o DJ Crate Manager para Windows: front-end + ferramentas + executável + instalador.
-
-.EXAMPLE
-  powershell -ExecutionPolicy Bypass -File .\build.ps1
-
-.NOTES
-  Requisitos na máquina de build: Python 3.11 ou 3.12 (64 bits, com tcl/tk), Node.js LTS e
-  (opcional, para o instalador) Inno Setup 6.3+.   winget install JRSoftware.InnoSetup
+  Gera o AppMusicDJ para Windows: front-end + ferramentas + executável + instalador.
 #>
 [CmdletBinding()]
 param(
@@ -41,7 +34,7 @@ function Download($url, $dest) {
 # --- versão ---
 $versionLine = Select-String -Path "djcrate\__init__.py" -Pattern '__version__ = "(.+)"'
 $Version = $versionLine.Matches[0].Groups[1].Value
-Write-Host "DJ Crate Manager $Version" -ForegroundColor Green
+Write-Host "AppMusicDJ $Version" -ForegroundColor Green
 
 # --- 1. ambiente Python ---
 Step "Preparando o ambiente Python (.venv-build)"
@@ -53,7 +46,7 @@ $Py = Join-Path $Venv "Scripts\python.exe"
 if (-not (Test-Path $Py)) { Run $Python @("-m", "venv", $Venv) }
 Run $Py @("-m", "pip", "install", "--upgrade", "pip", "--quiet")
 Run $Py @("-m", "pip", "install", "-r", "requirements.txt", "-r", "requirements-build.txt", "--quiet")
-Run $Py @("-c", "import tkinter")   # o seletor de pastas depende do tcl/tk do Python
+Run $Py @("-c", "import tkinter")
 
 # --- 2. front-end ---
 if (-not $SkipFrontend) {
@@ -111,7 +104,7 @@ Run $Py @("tools\make_icon.py")
 
 Step "Gerando o executável (PyInstaller)"
 Run $Py @("-m", "PyInstaller", "djcrate.spec", "--noconfirm", "--clean")
-$Exe = Join-Path $Root "dist\DJCrateManager\DJCrateManager.exe"
+$Exe = Join-Path $Root "dist\AppMusicDJ\AppMusicDJ.exe"
 if (-not (Test-Path $Exe)) { Fail "O executável não foi gerado." }
 
 # --- 5. autoteste do pacote ---
@@ -147,12 +140,11 @@ if (-not $SkipInstaller) {
     if ($iscc) {
         Run $iscc @("/DAppVersion=$Version", "installer.iss")
         Write-Host ""
-        Write-Host "Instalador: output\DJCrateManager-Setup-$Version.exe" -ForegroundColor Green
+        Write-Host "Instalador: output\AppMusicDJ-Setup-$Version.exe" -ForegroundColor Green
     } else {
         Write-Host "Inno Setup não encontrado: o instalador não foi gerado." -ForegroundColor Yellow
-        Write-Host "Instale com:  winget install JRSoftware.InnoSetup   e rode o build de novo."
     }
 }
 
 Write-Host ""
-Write-Host "Pronto. Executável (sem instalar): dist\DJCrateManager\DJCrateManager.exe" -ForegroundColor Green
+Write-Host "Pronto. Executável (sem instalar): dist\AppMusicDJ\AppMusicDJ.exe" -ForegroundColor Green
