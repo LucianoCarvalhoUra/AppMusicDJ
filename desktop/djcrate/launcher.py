@@ -45,6 +45,14 @@ def setup_logging() -> None:
 # ---------------------------------------------------------------------------
 # Instância única
 # ---------------------------------------------------------------------------
+def resolve_local_host() -> str:
+    try:
+        socket.gethostbyname("appmusicdj")
+        return "appmusicdj"
+    except OSError:
+        return "127.0.0.1"
+
+
 def acquire_single_instance() -> bool:
     """True se esta é a única instância. No Windows usa um mutex nomeado."""
     global _mutex_handle
@@ -60,7 +68,7 @@ def open_running_instance() -> None:
         port = int(config.PORT_FILE.read_text().strip())
     except (OSError, ValueError):
         port = config.PREFERRED_PORT
-    webbrowser.open(f"http://127.0.0.1:{port}")
+    webbrowser.open(f"http://{resolve_local_host()}:{port}")
 
 
 def find_free_port(preferred: int) -> int:
@@ -169,7 +177,7 @@ def run_tray(url: str, server) -> bool:
         icon.stop()
 
     menu = pystray.Menu(
-        pystray.MenuItem("Abrir DJ Crate Manager", lambda _i, _m: webbrowser.open(url), default=True),
+        pystray.MenuItem("Abrir AppMusicDJ", lambda _i, _m: webbrowser.open(url), default=True),
         pystray.MenuItem("Abrir pasta de músicas", lambda _i, _m: open_folder(config.DEFAULT_MUSIC_DIR)),
         pystray.MenuItem("Abrir exportação Rekordbox", lambda _i, _m: open_folder(config.EXPORT_DIR)),
         pystray.MenuItem("Abrir pasta de logs", lambda _i, _m: open_folder(config.LOGS_DIR)),
@@ -212,14 +220,8 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     port = find_free_port(args.port)
     config.PORT_FILE.write_text(str(port), encoding="utf-8")
-   
-   try:
-        socket.gethostbyname("appmusicdj")
-        host = "appmusicdj"
-    except OSError:
-        host = "127.0.0.1"
 
-    url = f"http://{host}:{port}"
+    url = f"http://{resolve_local_host()}:{port}"
 
     server = uvicorn.Server(
         uvicorn.Config(
