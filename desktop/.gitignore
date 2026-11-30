@@ -1,0 +1,11 @@
+.venv-build/
+.cache/
+.selftest-data/
+build/
+dist/
+output/
+bin/*.exe
+djcrate/web/
+assets/app.ico
+__pycache__/
+*.pyc

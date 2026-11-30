@@ -1,0 +1,46 @@
+# Copie este arquivo para  .github/workflows/build-windows.yml  na raiz do repositório.
+# Gera o instalador do Windows numa máquina da nuvem (sem precisar instalar Python/Node/Inno Setup).
+# Uso: no GitHub, aba "Actions" > "Build Windows installer" > "Run workflow".
+# O instalador aparece em "Artifacts" no fim da execução.
+#
+# Premissa de pastas no repositório:  frontend/  e  desktop/  lado a lado.
+# Se o seu repositório tiver outra estrutura, ajuste "working-directory" e "-FrontendDir".
+name: Build Windows installer
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Instalar Inno Setup
+        shell: powershell
+        run: |
+          if (-not (Get-Command ISCC.exe -ErrorAction SilentlyContinue) -and -not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup -y --no-progress
+          }
+
+      - name: Build (front-end, ferramentas, executável, autoteste e instalador)
+        shell: powershell
+        working-directory: desktop
+        run: ./build.ps1 -FrontendDir "${{ github.workspace }}/frontend"
+
+      - name: Guardar o instalador
+        uses: actions/upload-artifact@v4
+        with:
+          name: DJCrateManager-Setup
+          path: desktop/output/*.exe
+          if-no-files-found: error

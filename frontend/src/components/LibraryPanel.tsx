@@ -4,6 +4,7 @@ import {
   ChevronDown,
   ChevronRight,
   Cloud,
+  Copy,
   FolderOpen,
   FolderPlus,
   GripVertical,
@@ -407,6 +408,25 @@ export function LibraryPanel({ gatewayUrl, refreshKey, onLibraryChanged }: Props
     }
   }
 
+  // ----- Ações da música -----
+  async function revealTrack(track: LibraryTrack) {
+    setErrorMessage('');
+    try {
+      const result = await api<{ status: string; warning?: string }>('/reveal', jsonPost({ id: track.id }));
+      if (result.warning) setErrorMessage(result.warning);
+    } catch (err) {
+      setErrorMessage(describeError(err, 'Não foi possível abrir a pasta da música.'));
+    }
+  }
+
+  async function copyPath(track: LibraryTrack) {
+    try {
+      await navigator.clipboard.writeText(track.file_path);
+    } catch {
+      setErrorMessage(`Não foi possível copiar automaticamente. Caminho: ${track.file_path}`);
+    }
+  }
+
   // ----- Arrastar para Rekordbox/djay -----
   const handleDragStart = (e: React.DragEvent, track: LibraryTrack) => {
     const fileUri = `file:///${track.file_path.replace(/\\/g, '/')}`;
@@ -503,7 +523,7 @@ export function LibraryPanel({ gatewayUrl, refreshKey, onLibraryChanged }: Props
           className="flex items-start gap-3 rounded-lg border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-300"
         >
           <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" />
-          <p className="flex-1">{errorMessage}</p>
+          <p className="flex-1 break-words">{errorMessage}</p>
           <button type="button" onClick={() => setErrorMessage('')} aria-label="Fechar aviso">
             <X className="w-4 h-4 text-red-300/70 hover:text-red-200" />
           </button>
@@ -884,14 +904,26 @@ export function LibraryPanel({ gatewayUrl, refreshKey, onLibraryChanged }: Props
                     {track.bitrate ? <span>{track.bitrate} kbps</span> : null}
                     {track.duration ? <span>{formatTrackTime(track.duration)}</span> : null}
                   </div>
-                  <button
-                    type="button"
-                    title="Copiar caminho"
-                    onClick={() => navigator.clipboard.writeText(track.file_path)}
-                    className="p-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-300"
-                  >
-                    <FolderOpen className="w-4 h-4" />
-                  </button>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      title="Abrir pasta do arquivo"
+                      aria-label="Abrir pasta do arquivo"
+                      onClick={() => void revealTrack(track)}
+                      className="p-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-300"
+                    >
+                      <FolderOpen className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
+                      title="Copiar caminho"
+                      aria-label="Copiar caminho"
+                      onClick={() => void copyPath(track)}
+                      className="p-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-300"
+                    >
+                      <Copy className="w-4 h-4" />
+                    </button>
+                  </div>
                 </div>
               </div>
             ))}

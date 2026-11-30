@@ -1,0 +1,7 @@
+fastapi>=0.110
+uvicorn>=0.30
+websockets>=12
+mutagen>=1.47
+pydantic>=2.5
+pystray>=0.19.5
+Pillow>=10.0

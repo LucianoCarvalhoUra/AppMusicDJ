@@ -4,8 +4,11 @@ import type { DownloadJob } from './types';
 import { DownloadPanel } from './components/DownloadPanel';
 import { LibraryPanel } from './components/LibraryPanel';
 
-const GATEWAY_URL = import.meta.env.VITE_GATEWAY_URL || 'http://localhost:3000';
-const WS_URL = import.meta.env.VITE_WS_URL || 'ws://localhost:3000/ws';
+// No app local o front e a API ficam na MESMA origem (http://127.0.0.1:<porta>).
+// Em desenvolvimento (npm run dev, porta 5173) defina VITE_API_BASE=http://127.0.0.1:8765
+const API_BASE: string = import.meta.env.VITE_API_BASE ?? window.location.origin;
+const GATEWAY_URL = API_BASE;
+const WS_URL = `${API_BASE.replace(/^http/, 'ws')}/ws`;
 
 const isFinished = (job?: DownloadJob) => job?.status === 'completed' || job?.status === 'error';
 
@@ -35,22 +38,12 @@ export default function App() {
       const data = await res.json();
       if (res.ok && typeof data.total === 'number') setLibraryTotal(data.total);
     } catch {
-      // gateway ou ms-storage fora do ar: mantém o último valor
+      // servidor local fora do ar: mantém o último valor
     }
   };
 
-  /** Quando um download termina, indexa o arquivo (ou a pasta do mix) e atualiza a biblioteca. */
-  const indexDownloaded = async (filePath?: string) => {
-    if (!filePath) return;
-    try {
-      await fetch(`${GATEWAY_URL}/api/library/index-path`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ path: filePath }),
-      });
-    } catch {
-      // se falhar, o "Atualizar biblioteca" resolve depois
-    }
+  /** Quando um download termina, atualiza a contagem e a lista da biblioteca (o app já indexou o arquivo). */
+  const onDownloadCompleted = async () => {
     await refreshLibraryTotal();
     setLibraryRefreshKey((key) => key + 1);
   };
@@ -77,7 +70,7 @@ export default function App() {
             ...prev,
             [data.job_id]: mergeJob(prev[data.job_id], data),
           }));
-          if (data.status === 'completed') void indexDownloaded(data.file_path);
+          if (data.status === 'completed') void onDownloadCompleted();
         } catch (err) {
           console.error('Erro WS:', err);
         }

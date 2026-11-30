@@ -2,6 +2,7 @@ import hashlib
 import os
 import re
 import sqlite3
+import subprocess
 import threading
 import time
 import unicodedata
@@ -15,7 +16,7 @@ from fastapi import FastAPI, HTTPException, Query
 from mutagen import File as MutagenFile
 from pydantic import BaseModel
 
-app = FastAPI(title="MS-Storage-Indexer", version="2.0.0")
+app = FastAPI(title="MS-Storage-Indexer", version="2.1.0")
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 LOCAL_MUSIC_DIR = Path(
@@ -363,6 +364,10 @@ class IndexPathRequest(BaseModel):
     path: str
 
 
+class RevealRequest(BaseModel):
+    id: str
+
+
 # ---------------------------------------------------------------------------
 # Estimativa (conta arquivos sem ler tags)
 # ---------------------------------------------------------------------------
@@ -657,6 +662,42 @@ def open_windows_folder_dialog() -> str:
 @app.get("/library/select-folder")
 def select_folder():
     return {"path": open_windows_folder_dialog()}
+
+
+# ---------------------------------------------------------------------------
+# Abrir a pasta da música no Explorador de Arquivos
+# ---------------------------------------------------------------------------
+@app.post("/library/reveal")
+def reveal_in_explorer(req: RevealRequest):
+    """
+    Abre o Explorador de Arquivos do Windows com a música selecionada.
+    Só aceita músicas que estão no índice (pelo id): não executa caminhos arbitrários.
+    """
+    with closing(connect()) as conn:
+        row = conn.execute("SELECT path FROM tracks WHERE id = ?", (req.id,)).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Música não encontrada no índice. Atualize a biblioteca.")
+    if os.name != "nt":
+        raise HTTPException(status_code=501, detail="Abrir a pasta só está disponível no Windows.")
+
+    path = os.path.normpath(row["path"])
+    if '"' in path:
+        raise HTTPException(status_code=422, detail="Caminho inválido.")
+
+    if os.path.isfile(path):
+        # O Explorer devolve código de saída 1 mesmo quando funciona; por isso não checamos o retorno.
+        subprocess.Popen(f'explorer /select,"{path}"')
+        return {"status": "selected"}
+
+    folder = os.path.dirname(path)
+    if os.path.isdir(folder):
+        os.startfile(folder)  # type: ignore[attr-defined]
+        return {"status": "folder", "warning": "O arquivo não existe mais. Abri a pasta dele."}
+
+    raise HTTPException(
+        status_code=404,
+        detail="Pasta não encontrada. Se a música está na nuvem, confira se o Drive/Dropbox/iCloud está conectado.",
+    )
 
 
 # ---------------------------------------------------------------------------
