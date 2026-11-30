@@ -48,7 +48,7 @@ def setup_logging() -> None:
 def resolve_local_host() -> str:
     try:
         socket.gethostbyname("appmusicdj")
-        return "appmusicdj"
+        return "appmusicdj.localhost"
     except OSError:
         return "127.0.0.1"
 
