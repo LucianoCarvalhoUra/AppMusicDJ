@@ -33,6 +33,10 @@ jobs:
             choco install innosetup -y --no-progress
           }
 
+      - name: Desativar Windows Defender na VM temporaria
+        shell: powershell
+        run: Set-MpPreference -DisableRealtimeMonitoring $true
+
       - name: Build (front-end, ferramentas, executável, autoteste e instalador)
         shell: powershell
         working-directory: desktop
