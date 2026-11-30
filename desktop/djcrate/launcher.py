@@ -214,8 +214,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     config.PORT_FILE.write_text(str(port), encoding="utf-8")
    
    try:
-        socket.gethostbyname("djcratemanager")
-        host = "djcratemanager"
+        socket.gethostbyname("appmusicdj")
+        host = "appmusicdj"
     except OSError:
         host = "127.0.0.1"
 

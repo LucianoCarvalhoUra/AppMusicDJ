@@ -63,9 +63,9 @@ begin
     HostsPath := ExpandConstant('{sys}\drivers\etc\hosts');
     if LoadStringFromFile(HostsPath, HostsContent) then
     begin
-      if Pos('djcratemanager', LowerCase(String(HostsContent))) = 0 then
+      if Pos('appmusicdj', LowerCase(String(HostsContent))) = 0 then
       begin
-        SaveStringToFile(HostsPath, #13#10 + '127.0.0.1 djcratemanager' + #13#10, True);
+        SaveStringToFile(HostsPath, #13#10 + '127.0.0.1 appmusicdj' + #13#10, True);
       end;
     end;
   end;
