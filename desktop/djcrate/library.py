@@ -516,18 +516,12 @@ def run_scan(state: dict, root_ids: Optional[list[int]], max_depth: Optional[int
                         continue
                     if max_depth is None:
                         stored = [r["path"] for r in conn.execute("SELECT path FROM tracks WHERE root_id = ?", (rid,))]
-                        if not seen_by_root[rid] and stored:
-                            state["warnings"].append(
-                                f"Nenhum arquivo encontrado em {root['path']}. Nada foi removido do índice "
-                                "(a pasta pode estar desconectada)."
-                            )
-                        else:
-                            stale = [p for p in stored if norm_key(p) not in seen_by_root[rid]]
-                            for i in range(0, len(stale), 500):
-                                batch = stale[i:i + 500]
-                                marks = ",".join("?" for _ in batch)
-                                conn.execute(f"DELETE FROM tracks WHERE path IN ({marks})", batch)
-                            state["removed"] += len(stale)
+                        stale = [p for p in stored if norm_key(p) not in seen_by_root[rid]]
+                        for i in range(0, len(stale), 500):
+                            batch = stale[i:i + 500]
+                            marks = ",".join("?" for _ in batch)
+                            conn.execute(f"DELETE FROM tracks WHERE path IN ({marks})", batch)
+                        state["removed"] += len(stale)
                     complete_flag = "1" if max_depth is None else "last_scan_complete"
                     conn.execute(
                         f"UPDATE roots SET last_scan = ?, last_scan_complete = {complete_flag} WHERE id = ?",
