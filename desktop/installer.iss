@@ -9,7 +9,7 @@ AppName=DJ Crate Manager
 AppVersion={#AppVersion}
 AppPublisher=DJ Crate Manager
 ; Instalação por usuário: não pede senha de administrador
-PrivilegesRequired=lowest
+PrivilegesRequired=admin
 DefaultDirName={localappdata}\Programs\DJCrateManager
 DefaultGroupName=DJ Crate Manager
 DisableProgramGroupPage=yes
@@ -51,4 +51,22 @@ begin
   Exec('taskkill.exe', '/F /IM DJCrateManager.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Sleep(500);
   Result := True;
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  HostsPath: String;
+  HostsContent: AnsiString;
+begin
+  if CurStep = ssPostInstall then
+  begin
+    HostsPath := ExpandConstant('{sys}\drivers\etc\hosts');
+    if LoadStringFromFile(HostsPath, HostsContent) then
+    begin
+      if Pos('djcratemanager', LowerCase(String(HostsContent))) = 0 then
+      begin
+        SaveStringToFile(HostsPath, #13#10 + '127.0.0.1 djcratemanager' + #13#10, True);
+      end;
+    end;
+  end;
 end;

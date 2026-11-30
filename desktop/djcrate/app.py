@@ -14,7 +14,7 @@ from .hub import hub
 
 log = logging.getLogger("djcrate.app")
 
-LOCAL_HOSTS = {"127.0.0.1", "localhost"}
+LOCAL_HOSTS = {"127.0.0.1", "localhost", "djcratemanager"}
 
 
 def create_app(port: Optional[int] = None) -> FastAPI:

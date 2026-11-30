@@ -212,7 +212,14 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     port = find_free_port(args.port)
     config.PORT_FILE.write_text(str(port), encoding="utf-8")
-    url = f"http://127.0.0.1:{port}"
+   
+   try:
+        socket.gethostbyname("djcratemanager")
+        host = "djcratemanager"
+    except OSError:
+        host = "127.0.0.1"
+
+    url = f"http://{host}:{port}"
 
     server = uvicorn.Server(
         uvicorn.Config(
