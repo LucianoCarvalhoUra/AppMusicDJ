@@ -256,3 +256,19 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     server_thread.join(timeout=10)
     return 0
+
+    log.info("%s %s rodando em %s", config.APP_TITLE, __version__, url)
+    if not args.no_browser:
+        webbrowser.open(url)
+
+    if args.no_tray or not run_tray(url, server):
+        try:
+            while server_thread.is_alive():
+                time.sleep(0.5)
+        except KeyboardInterrupt:
+            server.should_exit = True
+
+    tools.terminate_all()
+    server_thread.join(timeout=2)
+    logging.shutdown()
+    os._exit(0)
