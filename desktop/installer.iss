@@ -1,6 +1,6 @@
 ; Inno Setup 6.3 ou mais novo. Gera output\AppMusicDJ-Setup-<versão>.exe
 #ifndef AppVersion
-  #define AppVersion "1.0.0"
+  #define AppVersion "1.1.0"
 #endif
 
 [Setup]
