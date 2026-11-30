@@ -50,3 +50,21 @@ coll = COLLECT(
     upx=False,
     name="DJCrateManager",
 )
+
+excludes=[
+        "pytest",
+        "IPython",
+        "matplotlib",
+        "numpy",
+        "pandas",
+        "unittest",
+        "pydoc",
+        "doctest",
+        "test",
+        "tkinter.test",
+        "lib2to3",
+        "distutils",
+        "setuptools",
+        "pip",
+        "ensurepip",
+    ],
