@@ -42,3 +42,13 @@ Name: "{autodesktop}\DJ Crate Manager"; Filename: "{app}\DJCrateManager.exe"; Ta
 
 [Run]
 Filename: "{app}\DJCrateManager.exe"; Description: "Abrir o DJ Crate Manager"; Flags: nowait postinstall skipifsilent
+
+[Code]
+function InitializeSetup(): Boolean;
+var
+  ResultCode: Integer;
+begin
+  Exec('taskkill.exe', '/F /IM DJCrateManager.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Sleep(500);
+  Result := True;
+end;
