@@ -3,8 +3,8 @@ import os
 import sys
 from pathlib import Path
 
-APP_NAME = "DJCrateManager"
-APP_TITLE = "DJ Crate Manager"
+APP_NAME = "App Music DJ"  # nome do app (ex.: no menu Iniciar do Windows)
+APP_TITLE = "App Music DJ"  # título do app (ex.: na barra de título do navegador)
 IS_FROZEN = bool(getattr(sys, "frozen", False))
 IS_WINDOWS = os.name == "nt"
 

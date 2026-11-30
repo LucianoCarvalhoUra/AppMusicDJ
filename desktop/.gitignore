@@ -9,3 +9,5 @@ djcrate/web/
 assets/app.ico
 __pycache__/
 *.pyc
+
+.test-env/

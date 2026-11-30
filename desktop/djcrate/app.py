@@ -20,9 +20,9 @@ LOCAL_HOSTS = {"127.0.0.1", "localhost", "appmusicdj", "appmusicdj.localhost"}
 def create_app(port: Optional[int] = None) -> FastAPI:
     port = port or config.PREFERRED_PORT
     origins = set(config.allowed_origins(port)) | {
-    f"http://appmusicdj:{port}",
-    f"http://appmusicdj.localhost:{port}",
-}
+        f"http://appmusicdj:{port}",
+        f"http://appmusicdj.localhost:{port}",
+    }
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
