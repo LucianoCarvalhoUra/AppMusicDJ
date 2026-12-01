@@ -49,6 +49,17 @@ class ProgressHub:
         for ws in dead:
             self.clients.discard(ws)
 
+    async def broadcast_json(self, payload: dict) -> None:
+        text = json.dumps(payload, ensure_ascii=False)
+        dead = []
+        for ws in list(self.clients):
+            try:
+                await ws.send_text(text)
+            except Exception:
+                dead.append(ws)
+        for ws in dead:
+            self.clients.discard(ws)
+
     def _trim(self) -> None:
         if len(self.jobs) <= MAX_JOBS_KEPT:
             return

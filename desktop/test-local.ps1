@@ -1,10 +1,12 @@
+﻿# test-local.ps1
+
 <#
 .SYNOPSIS
   Monta um ambiente isolado em desktop\.test-env e inicia o AppMusicDJ para testes locais.
 .EXAMPLE
   .\test-local.ps1                  # Compila o front-end (se houver), copia tudo e abre o app
-  .\test-local.ps1 -SkipFrontend    # Pula o npm build (instantâneo quando você só mexeu no Python)
-  .\test-local.ps1 -UseRealData     # Usa sua pasta real de músicas/banco em vez da pasta de teste
+  .\test-local.ps1 -SkipFrontend    # Pula o npm build (instantÃ¢neo quando vocÃª sÃ³ mexeu no Python)
+  .\test-local.ps1 -UseRealData     # Usa sua pasta real de mÃºsicas/banco em vez da pasta de teste
 #>
 [CmdletBinding()]
 param(
@@ -25,9 +27,15 @@ $DataDir     = Join-Path $TestRoot "data"
 $CacheDir    = Join-Path $DesktopDir ".cache"
 $BinDir      = Join-Path $AppDir "bin"
 
-# 1. Encerra qualquer instância anterior para liberar a porta 8765
-# 1. Encerra qualquer instância anterior para liberar a porta 8765
-Stop-Process -Name "AppMusicDJ", "DJCrateManager" -Force -ErrorAction SilentlyContinue
+# 1. Encerra somente uma instância anterior iniciada nesta pasta de teste
+Get-CimInstance Win32_Process -Filter "Name = 'python.exe' OR Name = 'pythonw.exe'" -ErrorAction SilentlyContinue |
+    Where-Object {
+        $_.CommandLine -and
+        $_.CommandLine.IndexOf($AppDir, [StringComparison]::OrdinalIgnoreCase) -ge 0 -and
+        $_.CommandLine.IndexOf("run.py", [StringComparison]::OrdinalIgnoreCase) -ge 0
+    } |
+    ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+Start-Sleep -Milliseconds 400
 
 # 2. Localiza o Python do ambiente virtual (.venv)
 $Py = @(
@@ -36,11 +44,11 @@ $Py = @(
 ) | Where-Object { Test-Path $_ } | Select-Object -First 1
 
 if (-not $Py) {
-    Write-Host "ERRO: Ambiente virtual .venv não encontrado." -ForegroundColor Red
+    Write-Host "ERRO: Ambiente virtual .venv nÃ£o encontrado." -ForegroundColor Red
     exit 1
 }
 
-# 3. Prepara a pasta isolada de execução (.test-env\app)
+# 3. Prepara a pasta isolada de execuÃ§Ã£o (.test-env\app)
 Write-Host "==> Montando pasta de teste em desktop\.test-env..." -ForegroundColor Cyan
 if (Test-Path $AppDir) { Remove-Item $AppDir -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $AppDir, $BinDir, $DataDir | Out-Null
@@ -107,9 +115,9 @@ if (-not $UseRealData) {
     Write-Host "==> Dados e downloads de teste isolados em: $DataDir" -ForegroundColor Yellow
 } else {
     Remove-Item Env:\DJCRATE_DATA_DIR -ErrorAction SilentlyContinue
-    Write-Host "==> Usando biblioteca e pastas reais do usuário." -ForegroundColor Yellow
+    Write-Host "==> Usando biblioteca e pastas reais do usuÃ¡rio." -ForegroundColor Yellow
 }
 
 Write-Host "==> Iniciando AppMusicDJ em http://appmusicdj.localhost:8765 (Ctrl+C ou Bandeja > Sair para encerrar)..." -ForegroundColor Green
 Set-Location $AppDir
-& $Py run.py
+& $Py (Join-Path $AppDir "run.py")

@@ -13,54 +13,43 @@ Requisito: Windows 10 ou 11, 64 bits.
 
 ---
 
-## 1. Gerar o instalador (feito por você, uma vez por versão)
+## 1. Gerar o instalador (GitHub Actions)
 
 Não existe `.exe` pronto neste pacote: ele precisa ser gerado **no Windows** (o PyInstaller não gera
-executável de Windows a partir de outro sistema). São duas formas:
+executável de Windows a partir de outro sistema). O workflow já está configurado no repositório em
+`.github/workflows/build-windows.yml`; não é necessário copiá-lo nem configurar secrets.
 
-### Forma A — na sua máquina (um comando)
+### Gerar pelo GitHub
 
-Instale uma vez:
+1. Faça commit e push para o GitHub de todas as alterações que devem entrar no instalador, incluindo
+   `frontend/`, `desktop/` e `.github/workflows/build-windows.yml`.
+2. No repositório, abra **Actions → Build Windows installer → Run workflow**, escolha a branch enviada
+   e confirme **Run workflow**. Também é possível iniciar o build enviando uma tag `v*`.
+3. Aguarde o job concluir. Baixe o artefato **AppMusicDJ-Setup** no resumo da execução, em **Artifacts**.
+   O arquivo é `AppMusicDJ-Setup-<versão>.exe`; a versão vem de `desktop/djcrate/__init__.py`.
 
-| O quê | Como |
-|---|---|
-| Python 3.12 (64 bits) | python.org — marque **Add python.exe to PATH** e mantenha **tcl/tk** marcado |
-| Node.js LTS | nodejs.org (você já tem) |
-| Inno Setup 6.3+ (para o instalador) | `winget install JRSoftware.InnoSetup` |
+O workflow instala Python 3.12, Node.js 20 e Inno Setup na VM do GitHub, compila o front-end,
+baixa yt-dlp/ffmpeg/Deno, gera o executável, roda o autoteste e cria o instalador. Não requer
+secrets; a execução precisa de acesso à internet para baixar dependências e ferramentas.
 
-Depois:
+### Gerar localmente (opcional)
 
-1. Extraia este ZIP em `AppMusica - DJ\desktop` (ao lado da pasta `frontend`).
-2. Copie `frontend-patch\App.tsx` por cima de `frontend\src\App.tsx`.
-3. No PowerShell, dentro da pasta `desktop`:
+Para executar o mesmo build no Windows, instale Python 3.12, Node.js e Inno Setup 6.3+, depois rode
+no PowerShell:
 
 ```powershell
+cd "C:\caminho\AppMusica - DJ\desktop"
 powershell -ExecutionPolicy Bypass -File .\build.ps1
 ```
 
-O script: prepara o ambiente Python, compila o front, baixa yt-dlp/ffmpeg/Deno, gera o executável,
-**roda um autoteste do pacote** e gera o instalador.
-
-Resultado:
-
-- `output\DJCrateManager-Setup-1.0.0.exe` — **o instalador que você entrega às pessoas**;
-- `dist\DJCrateManager\DJCrateManager.exe` — o programa sem instalar (para testar).
-
-Opções úteis: `-SkipInstaller`, `-SkipFrontend`, `-RefreshTools` (baixa as ferramentas de novo),
-`-FfmpegVariant gpl`, `-FrontendDir "C:\caminho\frontend"`.
-
-### Forma B — na nuvem, sem instalar nada (GitHub Actions)
-
-1. Suba o projeto (`frontend` e `desktop`) para um repositório no GitHub.
-2. Copie `github-workflow\build-windows.yml` para `.github/workflows/build-windows.yml` do repositório.
-3. No GitHub: aba **Actions → Build Windows installer → Run workflow**.
-4. Ao terminar, baixe o instalador em **Artifacts**.
+Opções úteis: `-SkipInstaller`, `-SkipFrontend`, `-RefreshTools` e `-FfmpegVariant gpl`.
 
 ---
 
 ## 2. Instalar e usar (a pessoa que vai usar)
 
-1. Execute `DJCrateManager-Setup-1.0.0.exe`. A instalação é por usuário: **não pede senha de administrador**.
+1. Execute `AppMusicDJ-Setup-<versão>.exe`, baixado em **Artifacts**. O instalador pode solicitar
+   confirmação do Windows para instalar o aplicativo.
 2. Se o Windows mostrar "O Windows protegeu o computador" (SmartScreen): **Mais informações → Executar assim mesmo**.
    Isso acontece com programas sem assinatura digital (veja a seção 5).
 3. Ao abrir, o navegador mostra o app e aparece um **ícone de disco verde** perto do relógio.
@@ -71,9 +60,20 @@ Opções úteis: `-SkipInstaller`, `-SkipFrontend`, `-RefreshTools` (baixa as fe
 5. **Mixes:** modo 9 → "Buscar faixas" → edite os nomes, desmarque o que não quiser → "Baixar N faixas".
 6. **Biblioteca:** aba "Biblioteca DJ" → "Pastas da biblioteca" → adicione suas pastas (para Drive/Dropbox/iCloud,
    use a pasta sincronizada no PC) → "Atualizar biblioteca".
-7. **Rekordbox:** o app mantém `Músicas\DJ Crate Manager\_dj_export\rekordbox.xml` atualizado com o que você baixa.
+   As pastas mapeadas são monitoradas para indexar novas faixas automaticamente.
+7. **Gerador de Set:** selecione as pastas/gêneros da biblioteca, ajuste duração e energia e gere a playlist.
+   A prioridade harmônica usa Camelot quando as faixas já foram analisadas; a pré-escuta oferece waveform,
+   hot cues e teste de crossfade.
+8. **Curadoria:** crie Smart Crates por gênero, BPM, energia ou Camelot. A seção de limpeza agrupa duplicatas
+   e permite revisar a análise antes de enviar arquivos selecionados à Lixeira.
+9. **Pendrive:** a exportação mostra primeiro um plano incremental. Confirme para copiar; arquivos obsoletos
+   só são enviados à Lixeira se essa opção estiver marcada.
+10. **Metadados online (opcional):** o enriquecimento consulta MusicBrainz e Cover Art Archive. A consulta
+    manual é iniciada por faixa; a opção de enriquecer downloads futuros fica desligada por padrão. Ao habilitá-la,
+    título e artista são enviados aos serviços para buscar metadados e capa.
+11. **Rekordbox:** o app mantém `Músicas\DJ Crate Manager\_dj_export\rekordbox.xml` atualizado com o que você baixa.
    No Rekordbox: *Preferências → Avançado → Banco de dados → rekordbox xml* → aponte para esse arquivo.
-8. **yt-dlp parou de baixar?** Clique em **Atualizar yt-dlp** (rodapé do formulário). O YouTube muda com
+12. **yt-dlp parou de baixar?** Clique em **Atualizar yt-dlp** (rodapé do formulário). O YouTube muda com
    frequência e isso resolve a maior parte dos erros.
 
 Abrir o atalho de novo com o app já rodando só traz o navegador de volta (não abre uma segunda cópia).
@@ -142,7 +142,7 @@ Mantenha as pastas antigas como backup até confirmar que tudo funciona.
 ```
 desktop/
   run.py                 ponto de entrada
-  djcrate/               código (app, downloader, library, bridge, tools, launcher, hub)
+  djcrate/               código (biblioteca, análise, crates, exportação, enriquecimento e monitoramento)
   tests/                 testes automatizados (yt-dlp simulado)
   build.ps1              build completo (front + ferramentas + exe + autoteste + instalador)
   djcrate.spec           configuração do PyInstaller

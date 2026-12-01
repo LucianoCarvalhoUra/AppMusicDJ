@@ -1,6 +1,7 @@
 """Aplicativo FastAPI: API, WebSocket de progresso e o front (React) já compilado, tudo na mesma origem."""
 import logging
 import threading
+import asyncio
 from contextlib import asynccontextmanager
 from typing import Optional
 
@@ -9,8 +10,12 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import APP_ID, __version__, bridge, config, downloader, library, tools
+from . import APP_ID, __version__, bridge, config, downloader, library, tools, playlists
+from .crates import router as crates_router
+from .enricher import router as enricher_router, settings_router as enrichment_settings_router
 from .hub import hub
+from .hygiene import router as hygiene_router
+from .watcher import watcher
 
 log = logging.getLogger("djcrate.app")
 
@@ -28,8 +33,24 @@ def create_app(port: Optional[int] = None) -> FastAPI:
     async def lifespan(_app: FastAPI):
         config.ensure_dirs()
         library.init_db()
+        from .analyzer import resume_analysis, set_event_loop, start_analysis
+        resume_analysis()
+        set_event_loop(asyncio.get_running_loop())
+        watcher.start(asyncio.get_running_loop())
+
+        def resume_pending_analysis():
+            try:
+                start_analysis()
+            except Exception:
+                log.exception("Não foi possível iniciar a análise pendente da biblioteca.")
+
+        threading.Thread(target=resume_pending_analysis, daemon=True, name="startup-analysis").start()
         threading.Thread(target=tools.ensure_ytdlp_seed, daemon=True).start()
         yield
+        watcher.stop()
+        from .analyzer import set_event_loop, stop_analysis
+        stop_analysis()
+        set_event_loop(None)
         tools.terminate_all()
 
     app = FastAPI(title=config.APP_TITLE, version=__version__, lifespan=lifespan)
@@ -39,7 +60,7 @@ def create_app(port: Optional[int] = None) -> FastAPI:
         app.add_middleware(
             CORSMiddleware,
             allow_origins=sorted(origins),
-            allow_methods=["GET", "POST", "OPTIONS"],
+            allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
             allow_headers=["Content-Type"],
         )
 
@@ -62,6 +83,11 @@ def create_app(port: Optional[int] = None) -> FastAPI:
     app.include_router(downloader.router)
     app.include_router(library.router)
     app.include_router(bridge.router)
+    app.include_router(playlists.router)
+    app.include_router(enricher_router)
+    app.include_router(enrichment_settings_router)
+    app.include_router(crates_router)
+    app.include_router(hygiene_router)
 
     @app.get("/health")
     async def health():

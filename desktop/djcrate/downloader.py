@@ -16,6 +16,7 @@ from .library import infer_genre
 from pydantic import BaseModel, model_validator
 
 from . import bridge, config, dialogs, library, tools
+from .analyzer import start_analysis
 from .hub import hub
 
 log = logging.getLogger("djcrate.downloader")
@@ -238,17 +239,21 @@ def apply_id3_tags_if_needed(mp3_path: Path) -> tuple[str, str]:
     except ID3NoHeaderError:
         tags = ID3()
 
-    changed = False
     if "TIT2" not in tags:
         tags.add(TIT2(encoding=3, text=title))
-        changed = True
     if "TPE1" not in tags:
         tags.add(TPE1(encoding=3, text=artist))
-        changed = True
-    if changed:
-        existing_genre = str(tags.get("TCON", "")).strip()
+    existing_genre_frame = tags.get("TCON")
+    existing_genre_values = getattr(existing_genre_frame, "text", [])
+    existing_genre = str(existing_genre_values[0]).strip() if existing_genre_values else ""
     if existing_genre.lower() in {"", "music", "m?sica", "musica", "audio", "video"}:
-        detected_genre = infer_genre(Path(mp3_path), artist or str(tags.get("TPE1", "")), album)
+        artist_frame = tags.get("TPE1")
+        artist_values = getattr(artist_frame, "text", [])
+        tagged_artist = str(artist_values[0]).strip() if artist_values else artist
+        album_frame = tags.get("TALB")
+        album_values = getattr(album_frame, "text", [])
+        album = str(album_values[0]).strip() if album_values else mp3_path.parent.name
+        detected_genre = infer_genre(Path(mp3_path), tagged_artist, album)
         if detected_genre:
             tags.delall("TCON")
             tags.add(TCON(encoding=3, text=detected_genre))
@@ -300,7 +305,21 @@ async def index_after_download(paths: list[Path]) -> None:
         return
     try:
         await asyncio.to_thread(library.index_files, [str(p) for p in paths], True)
+        await asyncio.to_thread(start_analysis)
         bridge.schedule_export()
+        from .enricher import auto_enrichment_enabled, enrich_track
+
+        if auto_enrichment_enabled():
+            async def enrich_downloaded_tracks():
+                for path in paths:
+                    track_id = library.track_id_for(str(path))
+                    try:
+                        await asyncio.to_thread(enrich_track, track_id)
+                        await hub.broadcast_json({"type": "track_enriched", "job_id": None, "track_id": track_id})
+                    except Exception:
+                        log.exception("Enriquecimento automático falhou para %s.", path)
+
+            asyncio.create_task(enrich_downloaded_tracks())
     except Exception:
         log.exception("Falha ao indexar os arquivos baixados")
 

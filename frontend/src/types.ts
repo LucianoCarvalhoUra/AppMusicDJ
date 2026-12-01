@@ -21,6 +21,7 @@ export interface LocalTrack {
   bpm?: number;
   storage_type: 'local' | 'gdrive' | 'dropbox' | 'icloud';
   file_path: string;
+  analyzed_at?: string | null;
 }
 
 export type DownloadStatus = 'queued' | 'downloading' | 'converting' | 'completed' | 'error';

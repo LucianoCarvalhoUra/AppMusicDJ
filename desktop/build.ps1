@@ -58,7 +58,10 @@ if (-not $SkipFrontend) {
     if (-not (Get-Command npm -ErrorAction SilentlyContinue)) { Fail "Node.js/npm não encontrado. Instale o Node.js LTS." }
     Push-Location $FrontendDir
     try {
-        if (-not (Test-Path "node_modules")) { Run "npm" @("install") }
+        if (-not (Test-Path "node_modules")) {
+            if (Test-Path "package-lock.json") { Run "npm" @("ci") }
+            else { Run "npm" @("install") }
+        }
         Run "npm" @("run", "build")
     } finally { Pop-Location }
 

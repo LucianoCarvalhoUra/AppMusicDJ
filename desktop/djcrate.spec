@@ -8,6 +8,10 @@ hiddenimports = (
     collect_submodules("uvicorn")
     + collect_submodules("websockets")
     + collect_submodules("mutagen")
+    + collect_submodules("librosa")
+    + collect_submodules("watchdog")
+    + collect_submodules("httpx")
+    + collect_submodules("send2trash")
     + ["pystray._win32", "tkinter", "tkinter.filedialog"]
 )
 
@@ -27,7 +31,6 @@ a = Analysis(
         "pytest",
         "IPython",
         "matplotlib",
-        "numpy",
         "pandas",
         "unittest",
         "pydoc",

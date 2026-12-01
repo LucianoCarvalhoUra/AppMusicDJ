@@ -10,6 +10,7 @@ from typing import Optional
 from xml.dom import minidom
 
 from fastapi import APIRouter
+from . import dialogs
 
 from . import config, library
 
@@ -129,3 +130,8 @@ def export_status():
         "xml_path": str(xml),
         "m3u8_path": str(m3u8_path()),
     }
+
+
+@router.get("/pick-folder")
+def pick_folder():
+    return {"path": dialogs.pick_folder("Selecione a pasta de músicas")}

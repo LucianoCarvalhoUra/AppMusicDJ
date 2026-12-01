@@ -5,17 +5,22 @@ import {
   ChevronRight,
   Cloud,
   Copy,
+  Disc3,
   FolderOpen,
   FolderPlus,
   GripVertical,
   HardDrive,
   Loader2,
+  Pause,
+  Play,
   RefreshCw,
   Search,
+  Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
 import type { LocalTrack } from '../types';
+import { AudioTransitionDock, type AudioPlayRequest, type AudioTrack } from './AudioTransitionDock';
 
 const PAGE_SIZE = 200;
 const SOURCES = ['all', 'local', 'gdrive', 'dropbox', 'icloud'];
@@ -38,6 +43,36 @@ interface LibraryTrack extends LocalTrack {
   duration?: number;
   bitrate?: number;
   year?: string;
+  genre_normalized?: string;
+  camelot_key?: string;
+  musical_key?: string;
+  waveform?: number[][] | null;
+  cues?: { slot: number; label: string; position_ms: number; color: string }[];
+  lufs_integrated?: number | null;
+  cutoff_khz?: number | null;
+  is_transcoded?: boolean;
+  cover_available?: boolean;
+  energy_score?: number | null;
+}
+
+interface SmartCrate {
+  id: number;
+  name: string;
+  color: string;
+  count: number;
+}
+
+interface HygieneReport {
+  duplicates: {
+    key: string;
+    recommended_id: string;
+    recoverable_bytes: number;
+    tracks: { id: string; title: string; artist: string; path: string; bitrate: number; cutoff_khz: number | null; lufs_integrated: number | null; recommended: boolean }[];
+  }[];
+  duplicate_count: number;
+  recoverable_bytes: number;
+  compressed: { id: string; title: string; artist: string; path: string; bitrate: number; cutoff_khz: number | null; lufs_integrated: number | null }[];
+  compressed_count: number;
 }
 
 interface RootInfo {
@@ -59,6 +94,7 @@ interface Stats {
 interface GenreCount {
   genre: string;
   count: number;
+  avg_energy?: number | null;
 }
 
 interface EstimateRoot {
@@ -115,6 +151,31 @@ interface Props {
   gatewayUrl: string;
   refreshKey: number;
   onLibraryChanged: () => void;
+  onGenerateSet: (genre: string) => void;
+}
+
+const GENRE_COLORS: Record<string, string> = {
+  Samba: '#10B981',
+  Axé: '#F59E0B',
+  Pagode: '#3B82F6',
+  MPB: '#8B5CF6',
+  Forró: '#06B6D4',
+  Sertanejo: '#EC4899',
+  Funk: '#F43F5E',
+  'Pop/Rock': '#A855F7',
+  Eletrônica: '#6366F1',
+  'Heavy Metal': '#EF4444',
+  Outros: '#14B8A6',
+  'Sem gênero': '#71717A',
+};
+
+function trackGenre(track: LibraryTrack): string {
+  const raw = (track.genre || '').trim();
+  const rawKey = raw.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLocaleLowerCase('pt-BR');
+  const generic = ['music', 'musica', 'audio', 'video'];
+  if (raw && !generic.includes(rawKey)) return raw;
+  if (track.genre_normalized && track.genre_normalized !== 'Outros') return track.genre_normalized;
+  return 'Sem gênero';
 }
 
 function extractDetail(data: unknown): string {
@@ -150,6 +211,11 @@ function formatTrackTime(seconds?: number): string {
   return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
 }
 
+function formatBytes(bytes: number): string {
+  if (bytes < 1024 * 1024) return `${Math.max(0, Math.round(bytes / 1024))} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
 function formatDate(epochSeconds?: number | null): string {
   if (!epochSeconds) return 'nunca';
   return new Date(epochSeconds * 1000).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' });
@@ -169,7 +235,7 @@ function storageLabel(type: string): string {
   return STORAGE_OPTIONS.find((o) => o.value === type)?.label ?? type.toUpperCase();
 }
 
-export function LibraryPanel({ gatewayUrl, refreshKey, onLibraryChanged }: Props) {
+export function LibraryPanel({ gatewayUrl, refreshKey, onLibraryChanged, onGenerateSet }: Props) {
   const [tracks, setTracks] = useState<LibraryTrack[]>([]);
   const [totalMatches, setTotalMatches] = useState(0);
   const [loadingTracks, setLoadingTracks] = useState(false);
@@ -184,6 +250,30 @@ export function LibraryPanel({ gatewayUrl, refreshKey, onLibraryChanged }: Props
   const [genres, setGenres] = useState<GenreCount[]>([]);
   const [roots, setRoots] = useState<RootInfo[]>([]);
   const [rootsOpen, setRootsOpen] = useState(false);
+  const [groupedView, setGroupedView] = useState(false);
+  const [collapsedGenres, setCollapsedGenres] = useState<Record<string, boolean>>({});
+  const [editingGenreTrack, setEditingGenreTrack] = useState<string | null>(null);
+  const [groupByAlbum, setGroupByAlbum] = useState(false);
+  const [crates, setCrates] = useState<SmartCrate[]>([]);
+  const [selectedCrate, setSelectedCrate] = useState<number | null>(null);
+  const [showCrateForm, setShowCrateForm] = useState(false);
+  const [crateName, setCrateName] = useState('');
+  const [crateGenre, setCrateGenre] = useState('');
+  const [crateBpmMin, setCrateBpmMin] = useState('');
+  const [crateBpmMax, setCrateBpmMax] = useState('');
+  const [crateEnergyMin, setCrateEnergyMin] = useState('');
+  const [crateEnergyMax, setCrateEnergyMax] = useState('');
+  const [crateCamelot, setCrateCamelot] = useState('');
+  const [crateOperator, setCrateOperator] = useState<'AND' | 'OR'>('AND');
+  const [curationOpen, setCurationOpen] = useState(false);
+  const [hygiene, setHygiene] = useState<HygieneReport | null>(null);
+  const [hygieneStatus, setHygieneStatus] = useState('idle');
+  const [enrichingTrack, setEnrichingTrack] = useState<string | null>(null);
+  const [playingId, setPlayingId] = useState('');
+  const [playRequest, setPlayRequest] = useState<AudioPlayRequest | null>(null);
+  const [watcherNotice, setWatcherNotice] = useState('');
+  const [autoEnrichment, setAutoEnrichment] = useState(false);
+  const audioRequestId = useRef(0);
 
   const [scan, setScan] = useState<ScanStatus>({ phase: 'idle' });
   const [pending, setPending] = useState<PendingScan | null>(null);
@@ -215,14 +305,18 @@ export function LibraryPanel({ gatewayUrl, refreshKey, onLibraryChanged }: Props
 
   async function loadMeta() {
     try {
-      const [statsData, genresData, rootsData] = await Promise.all([
+      const [statsData, genresData, rootsData, crateData, enrichmentData] = await Promise.all([
         api<Stats>('/stats'),
         api<{ genres: GenreCount[] }>('/genres'),
         api<{ roots: RootInfo[] }>('/roots'),
+        api<SmartCrate[]>('/crates'),
+        api<{ enabled: boolean }>('/enrichment/auto'),
       ]);
       setStats(statsData);
       setGenres(genresData.genres);
       setRoots(rootsData.roots);
+      setCrates(crateData);
+      setAutoEnrichment(enrichmentData.enabled);
     } catch (err) {
       setErrorMessage(describeError(err, 'Falha ao carregar a biblioteca.'));
     }
@@ -240,6 +334,7 @@ export function LibraryPanel({ gatewayUrl, refreshKey, onLibraryChanged }: Props
         offset: String(reset ? 0 : tracks.length),
       });
       if (genre) params.set('genre', genre);
+      if (selectedCrate !== null) params.set('crate_id', String(selectedCrate));
       const data = await api<{ total: number; tracks: LibraryTrack[] }>(`?${params}`);
       if (seq !== requestSeq.current) return; // resposta antiga
       setTotalMatches(data.total);
@@ -261,7 +356,7 @@ export function LibraryPanel({ gatewayUrl, refreshKey, onLibraryChanged }: Props
   useEffect(() => {
     void fetchTracks(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [debouncedQuery, source, genre, sort, refreshKey]);
+  }, [debouncedQuery, source, genre, sort, selectedCrate, refreshKey]);
 
   // Carga inicial (metadados e varredura em andamento, se houver)
   useEffect(() => {
@@ -283,6 +378,52 @@ export function LibraryPanel({ gatewayUrl, refreshKey, onLibraryChanged }: Props
     return () => clearInterval(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scanActive]);
+
+  useEffect(() => {
+    if (!curationOpen || hygieneStatus !== 'scanning') return;
+    const timer = window.setInterval(() => {
+      void api<{ status: string }>('/hygiene/status')
+        .then(async (status) => {
+          setHygieneStatus(status.status);
+          if (status.status !== 'scanning') {
+            const report = await api<HygieneReport>('/hygiene');
+            setHygiene(report);
+          }
+        })
+        .catch((err) => setErrorMessage(describeError(err, 'Falha ao acompanhar a análise de curadoria.')));
+    }, 1000);
+    return () => window.clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [curationOpen, hygieneStatus]);
+
+  useEffect(() => {
+    const socket = new WebSocket(`${gatewayUrl.replace(/^http/, 'ws')}/ws`);
+    socket.onmessage = (event) => {
+      try {
+        const data = JSON.parse(event.data);
+        if (data.type !== 'track_indexed' && data.type !== 'track_enriched' && data.type !== 'analysis_completed') return;
+        if (data.type === 'track_indexed') {
+          setWatcherNotice(`Nova faixa indexada: ${data.title} (${data.genre} • ${data.bpm ? `${Math.round(data.bpm)} BPM` : 'BPM pendente'})`);
+        }
+        void fetchTracks(true);
+        void loadMeta();
+        onLibraryChanged();
+      } catch {
+        setErrorMessage('Recebi uma atualização inválida do monitor da biblioteca.');
+      }
+    };
+    return () => socket.close();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [gatewayUrl]);
+
+  useEffect(() => {
+    if (!tracks.some((track) => !track.analyzed_at)) return;
+    const timer = window.setInterval(() => {
+      void fetchTracks(true);
+    }, 3000);
+    return () => window.clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tracks]);
 
   // Quando a varredura termina, atualiza tudo
   useEffect(() => {
@@ -437,6 +578,161 @@ export function LibraryPanel({ gatewayUrl, refreshKey, onLibraryChanged }: Props
     }
   }
 
+  async function updateTrackGenre(track: LibraryTrack, selectedGenre: string) {
+    try {
+      await api(`/tracks/${encodeURIComponent(track.id)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ genre: selectedGenre }),
+      });
+      setTracks((prev) =>
+        prev.map((item) =>
+          item.id === track.id
+            ? {
+                ...item,
+                genre: selectedGenre,
+                genre_normalized: selectedGenre || 'Outros',
+              }
+            : item
+        )
+      );
+      setEditingGenreTrack(null);
+      await loadMeta();
+      onLibraryChanged();
+    } catch (err) {
+      setErrorMessage(describeError(err, 'Não foi possível atualizar o gênero da faixa.'));
+    }
+  }
+
+  async function enrichTrack(track: LibraryTrack) {
+    setEnrichingTrack(track.id);
+    setErrorMessage('');
+    try {
+      const result = await api<{ year?: string; cover_available: boolean }>(
+        `/tracks/${encodeURIComponent(track.id)}/enrich`,
+        { method: 'POST' }
+      );
+      setTracks((prev) => prev.map((item) => item.id === track.id
+        ? { ...item, year: result.year || item.year, cover_available: result.cover_available }
+        : item));
+    } catch (err) {
+      setErrorMessage(describeError(err, 'Não foi possível enriquecer os metadados.'));
+    } finally {
+      setEnrichingTrack(null);
+    }
+  }
+
+  async function loadHygiene() {
+    try {
+      const [report, status] = await Promise.all([
+        api<HygieneReport>('/hygiene'),
+        api<{ status: string }>('/hygiene/status'),
+      ]);
+      setHygiene(report);
+      setHygieneStatus(status.status);
+    } catch (err) {
+      setErrorMessage(describeError(err, 'Não foi possível carregar a curadoria da biblioteca.'));
+    }
+  }
+
+  async function toggleAutoEnrichment(enabled: boolean) {
+    try {
+      const result = await api<{ enabled: boolean }>('/enrichment/auto', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled }),
+      });
+      setAutoEnrichment(result.enabled);
+    } catch (err) {
+      setErrorMessage(describeError(err, 'Não foi possível salvar a preferência de enriquecimento automático.'));
+    }
+  }
+
+  async function startHygieneScan() {
+    try {
+      const status = await api<{ status: string }>('/hygiene/scan', { method: 'POST' });
+      setHygieneStatus(status.status);
+    } catch (err) {
+      setErrorMessage(describeError(err, 'Não foi possível iniciar a análise de qualidade.'));
+    }
+  }
+
+  async function sendDuplicateToTrash(duplicateId: string, keepId: string) {
+    const duplicate = hygiene?.duplicates.flatMap((group) => group.tracks).find((track) => track.id === duplicateId);
+    if (!duplicate || !window.confirm(`Enviar esta duplicata à Lixeira?\n\n${duplicate.path}\n\nO arquivo recomendado será mantido.`)) return;
+    try {
+      await api('/hygiene/trash', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ duplicate_id: duplicateId, keep_id: keepId }),
+      });
+      await loadHygiene();
+      await fetchTracks(true);
+      await loadMeta();
+      onLibraryChanged();
+    } catch (err) {
+      setErrorMessage(describeError(err, 'Não foi possível enviar a faixa à Lixeira.'));
+    }
+  }
+
+  async function createSmartCrate(event: React.FormEvent) {
+    event.preventDefault();
+    const conditions: { field: string; op: string; value: string | number | number[] }[] = [];
+    if (crateGenre) conditions.push({ field: 'genre', op: 'eq', value: crateGenre });
+    if (crateBpmMin && crateBpmMax) conditions.push({ field: 'bpm', op: 'between', value: [Number(crateBpmMin), Number(crateBpmMax)] });
+    else if (crateBpmMin) conditions.push({ field: 'bpm', op: 'gte', value: Number(crateBpmMin) });
+    else if (crateBpmMax) conditions.push({ field: 'bpm', op: 'lte', value: Number(crateBpmMax) });
+    if (crateEnergyMin && crateEnergyMax) conditions.push({ field: 'energy', op: 'between', value: [Number(crateEnergyMin), Number(crateEnergyMax)] });
+    else if (crateEnergyMin) conditions.push({ field: 'energy', op: 'gte', value: Number(crateEnergyMin) });
+    else if (crateEnergyMax) conditions.push({ field: 'energy', op: 'lte', value: Number(crateEnergyMax) });
+    if (crateCamelot) conditions.push({ field: 'camelot_key', op: 'eq', value: crateCamelot });
+    if (!conditions.length) {
+      setErrorMessage('Defina pelo menos um filtro para a Smart Crate.');
+      return;
+    }
+    try {
+      await api('/crates', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: crateName, rules: { operator: crateOperator, conditions } }),
+      });
+      setCrateName('');
+      setShowCrateForm(false);
+      await loadMeta();
+    } catch (err) {
+      setErrorMessage(describeError(err, 'Não foi possível criar a Smart Crate.'));
+    }
+  }
+
+  async function deleteSmartCrate(crate: SmartCrate) {
+    if (!window.confirm(`Excluir a Smart Crate "${crate.name}"? As faixas não serão apagadas.`)) return;
+    try {
+      await api(`/crates/${crate.id}`, { method: 'DELETE' });
+      if (selectedCrate === crate.id) setSelectedCrate(null);
+      await loadMeta();
+    } catch (err) {
+      setErrorMessage(describeError(err, 'Não foi possível excluir a Smart Crate.'));
+    }
+  }
+
+  const requestTrackAudio = (track: LibraryTrack, seekMs = 0, toggle = false) => {
+    const audioTrack: AudioTrack = {
+      id: track.id,
+      title: track.title,
+      artist: track.artist,
+      bpm: track.bpm,
+      duration_sec: track.duration || 0,
+      waveform: track.waveform,
+      cues: track.cues,
+    };
+    setPlayRequest({
+      track: audioTrack,
+      seekMs,
+      action: toggle && playingId === track.id ? 'pause' : 'play',
+      requestId: ++audioRequestId.current,
+    });
+  };
+
   // ----- Arrastar para Rekordbox/djay -----
   const handleDragStart = (e: React.DragEvent, track: LibraryTrack) => {
     const fileUri = `file:///${track.file_path.replace(/\\/g, '/')}`;
@@ -448,24 +744,160 @@ export function LibraryPanel({ gatewayUrl, refreshKey, onLibraryChanged }: Props
 
   const noTracksYet = (stats?.total ?? 0) === 0;
   const selectedEstimate = pending ? (pending.mode === 'partial' ? pending.partial : pending.full) : null;
+  const genreTabs = genres
+    .filter((item) => item.genre && item.genre !== 'Sem gênero')
+    .sort((a, b) => b.count - a.count || a.genre.localeCompare(b.genre, 'pt-BR'));
+  const noGenreCount = genres.find((item) => item.genre === 'Sem gênero')?.count ?? 0;
+  const groupedTracks = tracks.reduce<Record<string, LibraryTrack[]>>((groups, track) => {
+    const name = groupByAlbum ? (track.album || 'Sem álbum') : trackGenre(track);
+    (groups[name] ??= []).push(track);
+    return groups;
+  }, {});
+  const groupedGenreNames = Object.keys(groupedTracks).sort((a, b) => {
+    const countA = groupByAlbum ? (groupedTracks[a]?.length ?? 0) : genres.find((item) => item.genre.toLocaleLowerCase('pt-BR') === a.toLocaleLowerCase('pt-BR'))?.count ?? 0;
+    const countB = groupByAlbum ? (groupedTracks[b]?.length ?? 0) : genres.find((item) => item.genre.toLocaleLowerCase('pt-BR') === b.toLocaleLowerCase('pt-BR'))?.count ?? 0;
+    return countB - countA || a.localeCompare(b, 'pt-BR');
+  });
+  const genreOptions = Array.from(
+    new Set([...genres.map((item) => item.genre).filter((item) => item && item !== 'Sem gênero'), ...Object.keys(GENRE_COLORS)])
+  ).sort((a, b) => a.localeCompare(b, 'pt-BR'));
+
+  const renderTrack = (track: LibraryTrack) => {
+    const displayedGenre = trackGenre(track);
+    return (
+      <div
+        key={track.id}
+        draggable
+        onDragStart={(e) => handleDragStart(e, track)}
+        className="group bg-zinc-900/40 hover:bg-zinc-900 border border-zinc-800 rounded-xl p-3.5 flex items-center justify-between gap-4 cursor-grab"
+      >
+        <div className="flex items-center gap-3 min-w-0">
+          <GripVertical className="w-4 h-4 text-zinc-600 group-hover:text-emerald-400 shrink-0" />
+          {track.cover_available ? (
+            <img
+              src={`${gatewayUrl}/api/library/tracks/${encodeURIComponent(track.id)}/cover`}
+              alt=""
+              className="h-10 w-10 shrink-0 rounded-md object-cover"
+            />
+          ) : (
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md bg-zinc-800 text-zinc-500">
+              <Disc3 className="h-5 w-5" />
+            </div>
+          )}
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <span className="font-medium text-sm truncate" title={track.title}>{track.title || 'Sem título'}</span>
+              <span className="text-[11px] px-2 py-0.5 rounded bg-zinc-800 text-zinc-400 flex items-center gap-1 shrink-0">
+                {track.storage_type === 'local' ? <HardDrive className="w-3 h-3" /> : <Cloud className="w-3 h-3 text-sky-400" />}
+                {track.storage_type.toUpperCase()}
+              </span>
+            </div>
+            <p className="text-xs text-zinc-400 truncate mt-0.5">
+              {track.artist || 'Artista desconhecido'}
+              {track.album ? ` • ${track.album}` : ''} •
+              {editingGenreTrack === track.id ? (
+                <select
+                  autoFocus
+                  value={displayedGenre === 'Sem gênero' ? '' : displayedGenre}
+                  onChange={(event) => void updateTrackGenre(track, event.target.value)}
+                  onBlur={() => setEditingGenreTrack(null)}
+                  onClick={(event) => event.stopPropagation()}
+                  aria-label={`Gênero de ${track.title}`}
+                  className="ml-1 bg-zinc-950 border border-zinc-700 rounded px-1.5 py-0.5 text-xs text-zinc-200"
+                >
+                  <option value="">Sem gênero</option>
+                  {genreOptions.map((option) => <option key={option} value={option}>{option}</option>)}
+                </select>
+              ) : (
+                <button
+                  type="button"
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    setEditingGenreTrack(track.id);
+                  }}
+                  title="Clique para editar o gênero"
+                  className="ml-1 inline-flex items-center gap-1 hover:text-emerald-300"
+                >
+                  <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: GENRE_COLORS[displayedGenre] ?? '#71717A' }} />
+                  {displayedGenre}
+                </button>
+              )}
+            </p>
+            {track.waveform?.length ? (
+              <div className="mt-1 flex h-5 max-w-[220px] items-end gap-px" aria-label="Mini waveform RGB; clique para buscar">
+                {Array.from({ length: 48 }, (_, index) => {
+                  const bin = track.waveform?.[index * 2] || [0, 0, 0];
+                  const cue = track.cues?.find((item) =>
+                    Math.abs(item.position_ms / 1000 / Math.max(track.duration || 0, 1) * 48 - index) < 0.6
+                  );
+                  return (
+                    <button
+                      type="button"
+                      key={index}
+                      title={cue ? `${cue.label} • ${Math.round(cue.position_ms / 1000)}s` : `Pré-escuta em ${Math.round((track.duration || 0) * index / 48)}s`}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        requestTrackAudio(track, (track.duration || 0) * index / 48 * 1000);
+                      }}
+                      className="min-w-[2px] flex-1 rounded-t-sm"
+                      style={{
+                        height: `${Math.max(10, Math.max(...bin) * 100)}%`,
+                        background: `linear-gradient(to top,#EF4444 ${Math.round((bin[0] || 0) * 100)}%,#10B981 ${Math.round((bin[1] || 0) * 100)}%,#38BDF8 100%)`,
+                        borderTop: cue ? `2px solid ${cue.color}` : undefined,
+                      }}
+                    />
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="mt-1 flex h-5 max-w-[220px] w-[220px] items-center rounded-sm border border-dashed border-zinc-700 px-2 text-[9px] text-zinc-500" aria-label="Waveform indisponível">
+                {!track.analyzed_at ? 'Waveform em análise...' : 'Waveform não disponível'}
+              </div>
+            )}
+          </div>
+        </div>
+
+        <div className="flex items-center gap-3 shrink-0">
+          <div className="hidden sm:flex items-center gap-2 text-[11px] text-zinc-500 font-mono tabular-nums">
+            {track.bpm
+              ? <span>{Math.round(track.bpm)} BPM</span>
+              : <span className="text-zinc-500">{track.analyzed_at ? 'BPM não detectado' : 'BPM pendente'}</span>}
+            {track.bitrate ? <span>{track.bitrate} kbps</span> : null}
+            {track.duration ? <span>{formatTrackTime(track.duration)}</span> : null}
+            {typeof track.lufs_integrated === 'number' ? <span>{track.lufs_integrated.toFixed(1)} LUFS</span> : null}
+            {track.cutoff_khz !== null && track.cutoff_khz !== undefined
+              ? track.is_transcoded || track.cutoff_khz < 16
+                ? <span title={`Corte espectral medido em ${track.cutoff_khz.toFixed(1)} kHz`} className="rounded bg-amber-500/10 px-1 text-amber-300">LOW SPEC</span>
+                : (track.bitrate ?? 0) >= 256 && track.cutoff_khz >= 18
+                  ? <span title={`Bitrate ${track.bitrate} kbps • corte espectral ${track.cutoff_khz.toFixed(1)} kHz`} className="rounded bg-emerald-500/10 px-1 text-emerald-300">HQ</span>
+                  : null
+              : null}
+          </div>
+          <div className="flex items-center gap-1.5">
+            <button type="button" title={playingId === track.id ? 'Pausar pré-escuta' : 'Pré-escutar faixa'} aria-label="Pré-escutar faixa" onClick={() => requestTrackAudio(track, 0, true)} className={`p-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 ${playingId === track.id ? 'text-emerald-300' : 'text-zinc-300'}`}>
+              {playingId === track.id ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
+            </button>
+            <button type="button" title="Enriquecer metadados e capa" aria-label="Enriquecer metadados e capa" disabled={enrichingTrack === track.id} onClick={() => void enrichTrack(track)} className="p-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-300 disabled:opacity-50">
+              {enrichingTrack === track.id ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
+            </button>
+            <button type="button" title="Abrir pasta do arquivo" aria-label="Abrir pasta do arquivo" onClick={() => void revealTrack(track)} className="p-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-300">
+              <FolderOpen className="w-4 h-4" />
+            </button>
+            <button type="button" title="Copiar caminho" aria-label="Copiar caminho" onClick={() => void copyPath(track)} className="p-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-300">
+              <Copy className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  };
 
   return (
     <div className="space-y-5">
       {/* Barra de busca e filtros */}
       <div className="bg-zinc-900/50 border border-zinc-800 rounded-xl p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-4">
-          <div className="flex items-center gap-2 flex-1 min-w-[240px]">
-            <Search className="w-4 h-4 text-zinc-500" />
-            <input
-              type="text"
-              value={query}
-              placeholder="Filtrar por título, artista, álbum ou gênero..."
-              onChange={(e) => setQuery(e.target.value)}
-              className="w-full bg-transparent text-sm focus:outline-none"
-            />
-          </div>
-
-          <div className="flex items-center gap-1.5 text-xs">
+          <div className="flex items-center gap-1.5 text-xs flex-wrap">
             {SOURCES.map((src) => (
               <button
                 key={src}
@@ -488,21 +920,6 @@ export function LibraryPanel({ gatewayUrl, refreshKey, onLibraryChanged }: Props
 
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-3 text-xs">
-            <select
-              value={genre}
-              onChange={(e) => setGenre(e.target.value)}
-              className="bg-zinc-950 border border-zinc-800 rounded-lg px-2.5 py-1.5 focus:outline-none focus:border-emerald-500"
-            >
-              <option value="">Todos os gêneros</option>
-              <option value="__none__">Sem gênero</option>
-              {genres
-                .filter((g) => g.genre)
-                .map((g) => (
-                  <option key={g.genre} value={g.genre}>
-                    {g.genre} ({g.count})
-                  </option>
-                ))}
-            </select>
             <select
               value={sort}
               onChange={(e) => setSort(e.target.value)}
@@ -539,6 +956,12 @@ export function LibraryPanel({ gatewayUrl, refreshKey, onLibraryChanged }: Props
           </button>
         </div>
       )}
+      {watcherNotice ? (
+        <div role="status" className="flex items-center justify-between gap-3 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-4 py-2 text-sm text-emerald-300">
+          <span>{watcherNotice}</span>
+          <button type="button" onClick={() => setWatcherNotice('')} aria-label="Fechar aviso"><X className="h-4 w-4" /></button>
+        </div>
+      ) : null}
 
       {/* Aviso: biblioteca grande */}
       {pending && (
@@ -755,13 +1178,13 @@ export function LibraryPanel({ gatewayUrl, refreshKey, onLibraryChanged }: Props
         <button
           type="button"
           onClick={() => setRootsOpen((open) => !open)}
-          className="w-full flex items-center justify-between px-4 py-3 text-sm text-zinc-300 hover:text-zinc-100"
+          className="w-full flex flex-col sm:flex-row sm:items-center sm:justify-between items-start gap-1 px-4 py-3 text-sm text-zinc-300 hover:text-zinc-100"
         >
           <span className="flex items-center gap-2">
             {rootsOpen ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
             Pastas da biblioteca ({roots.length})
           </span>
-          <span className="text-xs text-zinc-500">Local, Google Drive, Dropbox e iCloud (pastas sincronizadas)</span>
+          <span className="text-xs text-zinc-500 ml-6 sm:ml-0">Local, Google Drive, Dropbox e iCloud (pastas sincronizadas)</span>
         </button>
 
         {rootsOpen && (
@@ -816,7 +1239,7 @@ export function LibraryPanel({ gatewayUrl, refreshKey, onLibraryChanged }: Props
               </ul>
             )}
 
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 min-w-0">
               <input
                 type="text"
                 value={newRootPath}
@@ -825,12 +1248,12 @@ export function LibraryPanel({ gatewayUrl, refreshKey, onLibraryChanged }: Props
                   if (!typeTouched) setNewRootType(guessStorageType(e.target.value));
                 }}
                 placeholder="Ex: C:\Users\lucia\Google Drive\Musicas"
-                className="flex-1 min-w-[220px] bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:border-emerald-500"
+                className="min-w-0 flex-1 bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:border-emerald-500"
               />
               <button
                 type="button"
                 onClick={() => void browseFolder()}
-                className="px-3 py-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs text-zinc-200 flex items-center gap-2"
+                className="shrink-0 whitespace-nowrap px-3 py-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs text-zinc-200 flex items-center gap-2"
               >
                 <FolderOpen className="w-4 h-4 text-emerald-400" />
                 Procurar...
@@ -841,7 +1264,7 @@ export function LibraryPanel({ gatewayUrl, refreshKey, onLibraryChanged }: Props
                   setNewRootType(e.target.value);
                   setTypeTouched(true);
                 }}
-                className="bg-zinc-950 border border-zinc-800 rounded-lg px-2.5 py-2 text-xs focus:outline-none focus:border-emerald-500"
+                className="shrink-0 whitespace-nowrap bg-zinc-950 border border-zinc-800 rounded-lg px-2.5 py-2 text-xs focus:outline-none focus:border-emerald-500"
               >
                 {STORAGE_OPTIONS.map((opt) => (
                   <option key={opt.value} value={opt.value}>
@@ -853,7 +1276,7 @@ export function LibraryPanel({ gatewayUrl, refreshKey, onLibraryChanged }: Props
                 type="button"
                 onClick={() => void addRoot()}
                 disabled={addingRoot || scanActive}
-                className="px-3 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 text-xs font-semibold text-zinc-950 flex items-center gap-2"
+                className="shrink-0 whitespace-nowrap px-3 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 text-xs font-semibold text-zinc-950 flex items-center gap-2"
               >
                 <FolderPlus className="w-4 h-4" />
                 Adicionar e varrer
@@ -867,8 +1290,173 @@ export function LibraryPanel({ gatewayUrl, refreshKey, onLibraryChanged }: Props
         )}
       </div>
 
+      <nav aria-label="Filtrar por gênero" className="flex items-center gap-2 overflow-x-auto pb-2 no-scrollbar">
+        <button
+          type="button"
+          onClick={() => {
+            setGenre('');
+            setSelectedCrate(null);
+            setGroupedView(false);
+          }}
+          className={`shrink-0 flex items-center gap-2 rounded-full border px-3 py-1.5 text-xs transition ${
+            !genre && selectedCrate === null
+              ? 'bg-emerald-500/15 border-emerald-500/60 text-emerald-300 font-medium'
+              : 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:text-zinc-200 hover:border-zinc-700'
+          }`}
+        >
+          Todas <span className="tabular-nums">{stats?.total ?? 0}</span>
+        </button>
+        {genreTabs.map((item) => {
+          const color = GENRE_COLORS[item.genre] ?? '#71717A';
+          const active = genre === item.genre;
+          return (
+            <button
+              key={item.genre}
+              type="button"
+              onClick={() => {
+                setGenre(item.genre);
+                setSelectedCrate(null);
+                setGroupedView(false);
+              }}
+              className={`shrink-0 flex items-center gap-2 rounded-full border px-3 py-1.5 text-xs transition ${
+                active
+                  ? 'bg-emerald-500/15 border-emerald-500/60 text-emerald-300 font-medium'
+                  : 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:text-zinc-200 hover:border-zinc-700'
+              }`}
+            >
+              <span className="w-2 h-2 rounded-full" style={{ backgroundColor: color }} />
+              {item.genre} <span className="tabular-nums">({item.count})</span>
+            </button>
+          );
+        })}
+        {noGenreCount > 0 && (
+          <button
+            type="button"
+            onClick={() => {
+              setGenre('__none__');
+              setSelectedCrate(null);
+              setGroupedView(false);
+            }}
+            className={`shrink-0 flex items-center gap-2 rounded-full border px-3 py-1.5 text-xs transition ${
+              genre === '__none__'
+                ? 'bg-emerald-500/15 border-emerald-500/60 text-emerald-300 font-medium'
+                : 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:text-zinc-200 hover:border-zinc-700'
+            }`}
+          >
+            <span className="w-2 h-2 rounded-full bg-zinc-500" />
+            Sem gênero <span className="tabular-nums">({noGenreCount})</span>
+          </button>
+        )}
+      </nav>
+
+      <section className="rounded-xl border border-zinc-800 bg-zinc-900/50 p-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-xs font-medium text-zinc-300">
+            <Sparkles className="h-4 w-4 text-emerald-400" /> Smart Crates
+          </div>
+          <button type="button" onClick={() => setShowCrateForm((show) => !show)} className="rounded-lg border border-zinc-700 bg-zinc-800 px-3 py-1.5 text-xs text-zinc-200 hover:bg-zinc-700">
+            + Nova Smart Crate
+          </button>
+        </div>
+        <div className="mt-2 flex flex-wrap gap-2">
+          {crates.map((crate) => (
+            <span key={crate.id} className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs ${selectedCrate === crate.id ? 'border-emerald-500/60 bg-emerald-500/15 text-emerald-300' : 'border-zinc-700 bg-zinc-900 text-zinc-300'}`}>
+              <button type="button" onClick={() => { setSelectedCrate(crate.id); setGenre(''); setGroupedView(false); }} className="flex items-center gap-1.5">
+                <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: crate.color }} />
+                {crate.name} <span className="tabular-nums text-zinc-500">({crate.count})</span>
+              </button>
+              <button type="button" onClick={() => void deleteSmartCrate(crate)} className="ml-1 text-zinc-500 hover:text-red-300" aria-label={`Excluir ${crate.name}`}>×</button>
+            </span>
+          ))}
+          {!crates.length ? <span className="text-xs text-zinc-500">Crie filtros dinâmicos de gênero, BPM, energia ou tonalidade.</span> : null}
+        </div>
+        {showCrateForm ? (
+          <form onSubmit={(event) => void createSmartCrate(event)} className="mt-3 grid grid-cols-2 gap-2 rounded-lg border border-zinc-800 bg-zinc-950/60 p-3 sm:grid-cols-3 lg:grid-cols-7">
+            <input required value={crateName} onChange={(event) => setCrateName(event.target.value)} placeholder="Nome da Smart Crate" className="col-span-2 min-w-0 rounded border border-zinc-700 bg-zinc-900 px-2 py-1.5 text-xs lg:col-span-2" />
+            <select value={crateOperator} onChange={(event) => setCrateOperator(event.target.value as 'AND' | 'OR')} className="min-w-0 rounded border border-zinc-700 bg-zinc-900 px-2 py-1.5 text-xs">
+              <option value="AND">Todas as condições</option><option value="OR">Qualquer condição</option>
+            </select>
+            <select value={crateGenre} onChange={(event) => setCrateGenre(event.target.value)} className="min-w-0 rounded border border-zinc-700 bg-zinc-900 px-2 py-1.5 text-xs">
+              <option value="">Qualquer gênero</option>
+              {genreOptions.map((option) => <option key={option} value={option}>{option}</option>)}
+            </select>
+            <select value={crateCamelot} onChange={(event) => setCrateCamelot(event.target.value)} className="min-w-0 rounded border border-zinc-700 bg-zinc-900 px-2 py-1.5 text-xs">
+              <option value="">Qualquer tom</option>
+              {Array.from({ length: 12 }, (_, index) => index + 1).flatMap((number) =>
+                ['A', 'B'].map((mode) => <option key={`${number}${mode}`}>{`${number}${mode}`}</option>)
+              )}
+            </select>
+            <input type="number" min="1" max="300" value={crateBpmMin} onChange={(event) => setCrateBpmMin(event.target.value)} placeholder="BPM mín." className="min-w-0 rounded border border-zinc-700 bg-zinc-900 px-2 py-1.5 text-xs" />
+            <input type="number" min="1" max="300" value={crateBpmMax} onChange={(event) => setCrateBpmMax(event.target.value)} placeholder="BPM máx." className="min-w-0 rounded border border-zinc-700 bg-zinc-900 px-2 py-1.5 text-xs" />
+            <input type="number" min="1" max="10" value={crateEnergyMin} onChange={(event) => setCrateEnergyMin(event.target.value)} placeholder="Energia mín." className="min-w-0 rounded border border-zinc-700 bg-zinc-900 px-2 py-1.5 text-xs" />
+            <input type="number" min="1" max="10" value={crateEnergyMax} onChange={(event) => setCrateEnergyMax(event.target.value)} placeholder="Energia máx." className="min-w-0 rounded border border-zinc-700 bg-zinc-900 px-2 py-1.5 text-xs" />
+            <div className="col-span-2 flex justify-end gap-2 sm:col-span-3 lg:col-span-7">
+              <button type="button" onClick={() => setShowCrateForm(false)} className="rounded px-3 py-1.5 text-xs text-zinc-400 hover:bg-zinc-800">Cancelar</button>
+              <button type="submit" className="rounded bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-zinc-950">Salvar Smart Crate</button>
+            </div>
+          </form>
+        ) : null}
+        <label className="mt-3 flex items-start gap-2 border-t border-zinc-800 pt-3 text-xs text-zinc-400">
+          <input type="checkbox" checked={autoEnrichment} onChange={(event) => void toggleAutoEnrichment(event.target.checked)} className="mt-0.5 accent-emerald-500" />
+          Enriquecer automaticamente faixas baixadas (consulta MusicBrainz e Cover Art Archive; envia título e artista)
+        </label>
+      </section>
+
+      <section className="overflow-hidden rounded-xl border border-zinc-800 bg-zinc-900/40">
+        <button type="button" onClick={() => {
+          const opening = !curationOpen;
+          setCurationOpen(opening);
+          if (opening) void loadHygiene();
+        }} className="flex w-full flex-wrap items-center justify-between gap-2 px-4 py-3 text-left">
+          <span className="flex items-center gap-2 text-sm font-medium text-zinc-200">
+            {curationOpen ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
+            Curadoria & Limpeza
+          </span>
+          <span className="text-xs tabular-nums text-zinc-500">
+            {hygiene ? `${hygiene.duplicate_count} duplicatas • ${hygiene.compressed_count} arquivos comprimidos` : 'Análise de duplicatas e espectro'}
+          </span>
+        </button>
+        {curationOpen ? (
+          <div className="space-y-3 border-t border-zinc-800 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs text-zinc-400">
+                {hygiene ? `${hygiene.duplicate_count} duplicatas • ${formatBytes(hygiene.recoverable_bytes)} recuperáveis • ${hygiene.compressed_count} arquivos com áudio comprimido` : 'A análise de espectro mede arquivos na biblioteca.'}
+              </p>
+              <button type="button" disabled={hygieneStatus === 'scanning'} onClick={() => void startHygieneScan()} className="flex items-center gap-2 rounded-lg bg-zinc-800 px-3 py-1.5 text-xs text-zinc-200 hover:bg-zinc-700 disabled:opacity-50">
+                {hygieneStatus === 'scanning' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
+                {hygieneStatus === 'scanning' ? 'Analisando espectro…' : 'Analisar biblioteca'}
+              </button>
+            </div>
+            {hygieneStatus === 'scanning' ? (
+              <p className="text-xs text-emerald-300">Análise em andamento. Arquivos: a análise pode levar alguns minutos.</p>
+            ) : null}
+            {hygiene?.duplicates.map((group) => (
+              <section key={group.key} className="space-y-2 rounded-lg border border-zinc-800 bg-zinc-950/50 p-3">
+                <h3 className="text-sm font-medium text-zinc-200">{group.tracks[0]?.artist} — {group.tracks[0]?.title}</h3>
+                {group.tracks.map((track) => (
+                  <div key={track.id} className="flex flex-wrap items-center justify-between gap-2 rounded bg-zinc-900 px-2.5 py-2 text-xs">
+                    <div className="min-w-0">
+                      <p className="truncate text-zinc-300" title={track.path}>{track.recommended ? 'Original recomendado • ' : 'Duplicata • '}{track.path}</p>
+                      <p className="text-zinc-500">{track.bitrate} kbps • {track.cutoff_khz === null ? 'espectro não analisado' : `${track.cutoff_khz.toFixed(1)} kHz`} • {typeof track.lufs_integrated === 'number' ? `${track.lufs_integrated.toFixed(1)} LUFS` : 'LUFS pendente'}</p>
+                    </div>
+                    {!track.recommended ? (
+                      <button type="button" onClick={() => void sendDuplicateToTrash(track.id, group.recommended_id)} className="shrink-0 rounded bg-red-500/10 px-2.5 py-1.5 text-red-300 hover:bg-red-500/20">Manter melhor e mover duplicata à Lixeira</button>
+                    ) : null}
+                  </div>
+                ))}
+              </section>
+            ))}
+            {hygiene?.compressed.map((track) => (
+              <p key={track.id} className="truncate rounded bg-amber-500/5 px-3 py-2 text-xs text-amber-200" title={track.path}>
+                {track.artist} — {track.title}: {track.bitrate} kbps, corte {track.cutoff_khz?.toFixed(1) ?? '—'} kHz
+              </p>
+            ))}
+          </div>
+        ) : null}
+      </section>
+
       {/* Lista de músicas */}
-      <div className="space-y-2">
+      <div className="space-y-3">
         {tracks.length === 0 && !loadingTracks ? (
           <div className="text-center py-16 border border-dashed border-zinc-800 rounded-xl text-zinc-500 text-sm">
             {noTracksYet
@@ -877,66 +1465,86 @@ export function LibraryPanel({ gatewayUrl, refreshKey, onLibraryChanged }: Props
           </div>
         ) : (
           <>
-            <p className="text-xs text-zinc-500 px-1">
-              Mostrando {tracks.length.toLocaleString('pt-BR')} de {totalMatches.toLocaleString('pt-BR')} músicas
-            </p>
-            {tracks.map((track) => (
-              <div
-                key={track.id}
-                draggable
-                onDragStart={(e) => handleDragStart(e, track)}
-                className="group bg-zinc-900/40 hover:bg-zinc-900 border border-zinc-800 rounded-xl p-3.5 flex items-center justify-between gap-4 cursor-grab"
-              >
-                <div className="flex items-center gap-3 min-w-0">
-                  <GripVertical className="w-4 h-4 text-zinc-600 group-hover:text-emerald-400 shrink-0" />
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <span className="font-medium text-sm truncate">{track.title || 'Sem título'}</span>
-                      <span className="text-[11px] px-2 py-0.5 rounded bg-zinc-800 text-zinc-400 flex items-center gap-1 shrink-0">
-                        {track.storage_type === 'local' ? (
-                          <HardDrive className="w-3 h-3" />
-                        ) : (
-                          <Cloud className="w-3 h-3 text-sky-400" />
-                        )}
-                        {track.storage_type.toUpperCase()}
-                      </span>
-                    </div>
-                    <p className="text-xs text-zinc-400 truncate mt-0.5">
-                      {track.artist || 'Artista desconhecido'}
-                      {track.album ? ` • ${track.album}` : ''} • {track.genre || 'Sem gênero'}
-                    </p>
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-3 shrink-0">
-                  <div className="hidden sm:flex items-center gap-2 text-[11px] text-zinc-500 font-mono">
-                    {track.bpm ? <span>{Math.round(track.bpm)} BPM</span> : null}
-                    {track.bitrate ? <span>{track.bitrate} kbps</span> : null}
-                    {track.duration ? <span>{formatTrackTime(track.duration)}</span> : null}
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      title="Abrir pasta do arquivo"
-                      aria-label="Abrir pasta do arquivo"
-                      onClick={() => void revealTrack(track)}
-                      className="p-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-300"
-                    >
-                      <FolderOpen className="w-4 h-4" />
-                    </button>
-                    <button
-                      type="button"
-                      title="Copiar caminho"
-                      aria-label="Copiar caminho"
-                      onClick={() => void copyPath(track)}
-                      className="p-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-300"
-                    >
-                      <Copy className="w-4 h-4" />
-                    </button>
-                  </div>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <p className="text-xs text-zinc-500 px-1">
+                Mostrando {tracks.length.toLocaleString('pt-BR')} de {totalMatches.toLocaleString('pt-BR')} músicas
+              </p>
+              <div className="flex items-center gap-2">
+                <label className="flex items-center gap-2 w-64 max-w-full rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-2">
+                  <Search className="w-4 h-4 text-zinc-500 shrink-0" />
+                  <input
+                    type="search"
+                    value={query}
+                    placeholder="Buscar título, artista ou álbum..."
+                    onChange={(event) => setQuery(event.target.value)}
+                    className="w-full min-w-0 bg-transparent text-xs focus:outline-none"
+                  />
+                </label>
+                <div className="flex items-center rounded-lg border border-zinc-800 bg-zinc-900 p-0.5 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => { setGroupedView(false); setGroupByAlbum(false); }}
+                    className={`px-2.5 py-1.5 rounded-md ${!groupedView ? 'bg-zinc-800 text-zinc-100' : 'text-zinc-400 hover:text-zinc-200'}`}
+                  >
+                    Lista
+                  </button>
+                  <button
+                    type="button"
+                    disabled={Boolean(genre) || selectedCrate !== null}
+                    onClick={() => { setGroupedView(true); setGroupByAlbum(false); }}
+                    title={genre || selectedCrate !== null ? 'Limpe os filtros para agrupar' : 'Agrupar por gênero'}
+                    className={`px-2.5 py-1.5 rounded-md disabled:opacity-40 ${groupedView && !groupByAlbum ? 'bg-zinc-800 text-zinc-100' : 'text-zinc-400 hover:text-zinc-200'}`}
+                  >
+                    Agrupar por Gênero
+                  </button>
+                  <button
+                    type="button"
+                    disabled={Boolean(genre) || selectedCrate !== null}
+                    onClick={() => { setGroupedView(true); setGroupByAlbum(true); }}
+                    title={genre || selectedCrate !== null ? 'Limpe os filtros para agrupar' : 'Agrupar por álbum'}
+                    className={`px-2.5 py-1.5 rounded-md disabled:opacity-40 ${groupedView && groupByAlbum ? 'bg-zinc-800 text-zinc-100' : 'text-zinc-400 hover:text-zinc-200'}`}
+                  >
+                    Agrupar por Álbum
+                  </button>
                 </div>
               </div>
-            ))}
+            </div>
+            {groupedView && !genre && selectedCrate === null
+              ? groupedGenreNames.map((name) => {
+                  const color = groupByAlbum ? '#71717A' : GENRE_COLORS[name] ?? '#71717A';
+                  const isCollapsed = collapsedGenres[name] ?? false;
+                  const count = groupByAlbum
+                    ? groupedTracks[name].length
+                    : genres.find((item) => item.genre.toLocaleLowerCase('pt-BR') === name.toLocaleLowerCase('pt-BR'))?.count
+                      ?? groupedTracks[name].length;
+                  return (
+                    <section key={name} className="rounded-xl border border-zinc-800 bg-zinc-900/30 overflow-hidden">
+                      <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5">
+                        <button
+                          type="button"
+                          onClick={() => setCollapsedGenres((prev) => ({ ...prev, [name]: !isCollapsed }))}
+                          className="flex items-center gap-2 text-sm font-medium text-zinc-200"
+                        >
+                          {isCollapsed ? <ChevronRight className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+                          <span className="w-2 h-2 rounded-full" style={{ backgroundColor: color }} />
+                          {name}
+                          <span className="text-xs tabular-nums text-zinc-500">({count})</span>
+                        </button>
+                        {!groupByAlbum ? (
+                          <button
+                            type="button"
+                            onClick={() => onGenerateSet(name === 'Sem gênero' ? 'Outros' : name)}
+                            className="text-xs text-emerald-400 hover:text-emerald-300"
+                          >
+                            Gerar Set deste Gênero
+                          </button>
+                        ) : null}
+                      </div>
+                      {!isCollapsed && <div className="space-y-2 px-2 pb-2">{groupedTracks[name].map(renderTrack)}</div>}
+                    </section>
+                  );
+                })
+              : tracks.map(renderTrack)}
 
             {tracks.length < totalMatches && (
               <div className="flex justify-center pt-2">
@@ -959,6 +1567,20 @@ export function LibraryPanel({ gatewayUrl, refreshKey, onLibraryChanged }: Props
           </div>
         )}
       </div>
+      <AudioTransitionDock
+        gatewayUrl={gatewayUrl}
+        tracks={tracks.map((track) => ({
+          id: track.id,
+          title: track.title,
+          artist: track.artist,
+          bpm: track.bpm,
+          duration_sec: track.duration || 0,
+          waveform: track.waveform,
+          cues: track.cues,
+        }))}
+        request={playRequest}
+        onActiveChange={setPlayingId}
+      />
     </div>
   );
 }

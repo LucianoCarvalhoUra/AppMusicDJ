@@ -3,6 +3,7 @@ import { Disc3 } from 'lucide-react';
 import type { DownloadJob } from './types';
 import { DownloadPanel } from './components/DownloadPanel';
 import { LibraryPanel } from './components/LibraryPanel';
+import { SetGeneratorView } from './components/set-generator/SetGeneratorView';
 
 // No app local o front e a API ficam na MESMA origem (http://127.0.0.1:<porta>).
 // Em desenvolvimento (npm run dev, porta 5173) defina VITE_API_BASE=http://127.0.0.1:8765
@@ -27,10 +28,11 @@ function mergeJob(prev: DownloadJob | undefined, incoming: DownloadJob): Downloa
 }
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState<'download' | 'library'>('download');
+  const [activeTab, setActiveTab] = useState<'download' | 'library' | 'generator'>('download');
   const [downloads, setDownloads] = useState<Record<string, DownloadJob>>({});
   const [libraryTotal, setLibraryTotal] = useState(0);
   const [libraryRefreshKey, setLibraryRefreshKey] = useState(0);
+  const [generatorInitialGenre, setGeneratorInitialGenre] = useState<string | undefined>();
 
   const refreshLibraryTotal = async () => {
     try {
@@ -97,9 +99,9 @@ export default function App() {
 
   return (
     <div className="min-h-screen flex flex-col bg-zinc-950 text-zinc-100">
-      <header className="border-b border-zinc-800 bg-zinc-900/70 sticky top-0 z-20">
-        <div className="max-w-6xl mx-auto px-6 h-16 flex items-center justify-between">
-          <div className="flex items-center gap-3">
+      <header className="border-b border-zinc-800 bg-zinc-900/70 sticky top-0 z-20 max-w-full overflow-x-hidden">
+        <div className="max-w-[1600px] mx-auto px-4 lg:px-6 min-h-16 py-2 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
             <Disc3 className="w-6 h-6 text-emerald-400" />
             <div>
               <h1 className="font-semibold text-base">App Music DJ</h1>
@@ -107,11 +109,11 @@ export default function App() {
             </div>
           </div>
 
-          <nav className="flex bg-zinc-950 p-1 rounded-lg border border-zinc-800">
+          <nav className="flex shrink-0 whitespace-nowrap bg-zinc-950 p-1 rounded-lg border border-zinc-800 max-w-full overflow-x-auto">
             <button
               type="button"
               onClick={() => setActiveTab('download')}
-              className={`px-4 py-1.5 rounded-md text-sm font-medium transition ${
+              className={`shrink-0 whitespace-nowrap px-4 py-1.5 rounded-md text-sm font-medium transition ${
                 activeTab === 'download' ? 'bg-emerald-500 text-zinc-950' : 'text-zinc-400 hover:text-zinc-100'
               }`}
             >
@@ -120,7 +122,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => setActiveTab('library')}
-              className={`px-4 py-1.5 rounded-md text-sm font-medium transition flex items-center gap-2 ${
+              className={`shrink-0 whitespace-nowrap px-4 py-1.5 rounded-md text-sm font-medium transition flex items-center gap-2 ${
                 activeTab === 'library' ? 'bg-emerald-500 text-zinc-950' : 'text-zinc-400 hover:text-zinc-100'
               }`}
             >
@@ -129,18 +131,37 @@ export default function App() {
                 {libraryTotal.toLocaleString('pt-BR')}
               </span>
             </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('generator')}
+              className={`shrink-0 whitespace-nowrap px-4 py-1.5 rounded-md text-sm font-medium transition ${
+                activeTab === 'generator' ? 'bg-emerald-500 text-zinc-950' : 'text-zinc-400 hover:text-zinc-100'
+              }`}
+            >
+              Gerador de Set
+            </button>
           </nav>
         </div>
       </header>
 
-      <main className="flex-1 max-w-6xl w-full mx-auto px-6 py-8">
+      <main className="flex-1 max-w-[1600px] w-full mx-auto px-6 py-5">
         {activeTab === 'download' ? (
           <DownloadPanel gatewayUrl={GATEWAY_URL} downloads={downloads} setDownloads={setDownloads} />
-        ) : (
+        ) : activeTab === 'library' ? (
           <LibraryPanel
             gatewayUrl={GATEWAY_URL}
             refreshKey={libraryRefreshKey}
             onLibraryChanged={refreshLibraryTotal}
+            onGenerateSet={(genre) => {
+              setGeneratorInitialGenre(genre);
+              setActiveTab('generator');
+            }}
+          />
+        ) : (
+          <SetGeneratorView
+            gatewayUrl={GATEWAY_URL}
+            wsUrl={WS_URL}
+            initialGenre={generatorInitialGenre}
           />
         )}
       </main>
