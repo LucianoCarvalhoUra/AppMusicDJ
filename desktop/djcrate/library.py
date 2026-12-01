@@ -1,4 +1,4 @@
-"""Biblioteca: índice SQLite das músicas, varredura, busca e ações (antigo ms-storage)."""
+﻿"""Biblioteca: Ã­ndice SQLite das mÃºsicas, varredura, busca e aÃ§Ãµes (antigo ms-storage)."""
 import hashlib
 import logging
 import os
@@ -29,8 +29,8 @@ SKIP_DIR_PREFIXES = (".", "_work_", "$")
 SKIP_DIR_NAMES = {"system volume information", "node_modules"}
 
 SLOW_THRESHOLD_SECONDS = 60       # acima disso (estimado), a tela pede a escolha completa/parcial
-ESTIMATE_TIME_BUDGET = 8.0        # tempo máximo gasto só contando arquivos
-ESTIMATE_MAX_FILES = 250_000      # limite da contagem (acima disso a estimativa é "mais de N")
+ESTIMATE_TIME_BUDGET = 8.0        # tempo mÃ¡ximo gasto sÃ³ contando arquivos
+ESTIMATE_MAX_FILES = 250_000      # limite da contagem (acima disso a estimativa Ã© "mais de N")
 READ_WORKERS = 4                  # threads lendo tags em paralelo
 READ_CHUNK = 64
 RATE_LOCAL = 80.0                 # arquivos/segundo (estimativa) em disco local
@@ -46,7 +46,7 @@ def norm_key(path: str) -> str:
 
 
 def normalize_text(text: str) -> str:
-    """Minúsculas e sem acentos: 'Axé' casa com 'axe'."""
+    """MinÃºsculas e sem acentos: 'AxÃ©' casa com 'axe'."""
     decomposed = unicodedata.normalize("NFKD", text or "")
     return "".join(ch for ch in decomposed if not unicodedata.combining(ch)).lower()
 
@@ -118,7 +118,7 @@ def init_db() -> None:
             CREATE INDEX IF NOT EXISTS idx_tracks_root ON tracks(root_id);
             """
         )
-        # Bancos criados pela versão anterior (ms-storage) não tinham a coluna "downloaded"
+        # Bancos criados pela versÃ£o anterior (ms-storage) nÃ£o tinham a coluna "downloaded"
         columns = {row["name"] for row in conn.execute("PRAGMA table_info(tracks)")}
         if "downloaded" not in columns:
             conn.execute("ALTER TABLE tracks ADD COLUMN downloaded INTEGER DEFAULT 0")
@@ -128,7 +128,7 @@ def init_db() -> None:
             config.DEFAULT_MUSIC_DIR.mkdir(parents=True, exist_ok=True)
             conn.execute(
                 "INSERT INTO roots (path, storage_type, label) VALUES (?, 'local', ?)",
-                (str(config.DEFAULT_MUSIC_DIR), "Músicas baixadas"),
+                (str(config.DEFAULT_MUSIC_DIR), "MÃºsicas baixadas"),
             )
         conn.commit()
 
@@ -176,7 +176,7 @@ ON CONFLICT(path) DO UPDATE SET
 # Leitura de tags
 # ---------------------------------------------------------------------------
 def filename_fallback(path: Path) -> tuple[str, str]:
-    """Deduz (artista, título) do nome do arquivo ('01 - Artista - Título' ou 'Título')."""
+    """Deduz (artista, tÃ­tulo) do nome do arquivo ('01 - Artista - TÃ­tulo' ou 'TÃ­tulo')."""
     stem = re.sub(r"^\d{1,3}\s*[-._)]\s*", "", path.stem)
     parts = stem.split(" - ", 1)
     if len(parts) == 2:
@@ -210,7 +210,8 @@ def read_tags(path: Path) -> dict:
     data["title"] = first("title")
     data["artist"] = first("artist")
     data["album"] = first("album")
-    data["genre"] = first("genre")
+    raw_genre = first("genre")
+    data["genre"] = "" if raw_genre.lower() in {"music", "m?sica", "musica", "audio", "video"} else raw_genre
     data["year"] = first("date")[:4]
 
     raw_bpm = first("bpm")
@@ -228,13 +229,90 @@ def read_tags(path: Path) -> dict:
         data["bitrate"] = int((getattr(info, "bitrate", 0) or 0) / 1000)
     return data
 
+ARTIST_GENRE_HINTS = {
+    "metallica": "Heavy Metal",
+    "iron maiden": "Heavy Metal",
+    "black sabbath": "Heavy Metal",
+    "ac/dc": "Hard Rock",
+    "guns n' roses": "Hard Rock",
+    "queen": "Rock",
+    "pink floyd": "Progressive Rock",
+    "nirvana": "Grunge",
+    "linkin park": "Rock",
+    "red hot chili peppers": "Rock",
+    "coldplay": "Pop Rock",
+    "u2": "Rock",
+    "bon jovi": "Rock",
+    "daft punk": "Electronic",
+    "david guetta": "Electronic",
+    "calvin harris": "Electronic",
+    "alok": "Brazilian Bass",
+    "vintage culture": "Tech House",
+}
+
+
+def infer_genre(p: Path, artist: str, album: str) -> str:
+    """Infere o genero a partir de outra faixa da mesma pasta ou de artistas conhecidos."""
+    # 1) Procura outra faixa ja tagueada na mesma pasta
+    if p.parent and p.parent.is_dir():
+        for sibling in p.parent.iterdir():
+            if sibling == p or sibling.suffix.lower() not in {".mp3", ".m4a", ".flac", ".ogg", ".wav"}:
+                continue
+            try:
+                sib_audio = MutagenFile(sibling, easy=True)
+                if sib_audio and sib_audio.tags:
+                    g = (sib_audio.tags.get("genre") or [""])[0].strip()
+                    if g and g.lower() not in {"music", "m?sica", "musica", "audio", "video"}:
+                        return g
+            except Exception:
+                pass
+
+    # 2) Verifica correspondencia pelo artista ou nome da pasta/album
+    haystack = f"{artist} {album} {p.parent.name if p.parent else ''}".lower()
+    for key, genre in ARTIST_GENRE_HINTS.items():
+        if key in haystack:
+            return genre
+    return ""
+
+
+def sync_renamed_tag(p: Path, tags: dict, fb_artist: str, fb_title: str) -> tuple[str, str, str, str]:
+    """Sincroniza nome do arquivo, album (pasta pai) e genero com a tag interna."""
+    title = fb_title or tags["title"]
+    artist = fb_artist or tags["artist"]
+    folder_album = p.parent.name.strip() if p.parent and p.parent.name else ""
+    album = tags["album"] or folder_album
+    genre = tags["genre"] or infer_genre(p, artist, album)
+
+    needs_title = bool(fb_title and fb_title != tags["title"])
+    needs_album = bool(not tags["album"] and folder_album)
+    needs_genre = bool(genre and genre != tags["genre"])
+
+    if needs_title or needs_album or needs_genre:
+        try:
+            audio = MutagenFile(p, easy=True)
+            if audio is not None:
+                if audio.tags is None:
+                    audio.add_tags()
+                if needs_title:
+                    audio.tags["title"] = [fb_title]
+                if fb_artist:
+                    audio.tags["artist"] = [fb_artist]
+                if needs_album:
+                    audio.tags["album"] = [folder_album]
+                if needs_genre:
+                    audio.tags["genre"] = [genre]
+                audio.save()
+        except Exception as exc:
+            log.warning("Falha ao gravar tag em %s: %s", p, exc)
+
+    return artist, title, album, genre
 
 def build_row(path: str, size: int, mtime: float, root_id: Optional[int], storage_type: str) -> dict:
     p = Path(path)
     tags = read_tags(p)
     fb_artist, fb_title = filename_fallback(p)
-    title = tags["title"] or fb_title
-    artist = tags["artist"] or fb_artist
+    artist, title, album, genre = sync_renamed_tag(p, tags, fb_artist, fb_title)
+    artist = artist or "Desconhecido"
     return {
         "id": track_id_for(path),
         "path": path,
@@ -242,8 +320,8 @@ def build_row(path: str, size: int, mtime: float, root_id: Optional[int], storag
         "storage_type": storage_type,
         "title": title,
         "artist": artist,
-        "album": tags["album"],
-        "genre": tags["genre"],
+        "album": album,
+        "genre": genre,
         "year": tags["year"],
         "bpm": tags["bpm"],
         "duration": tags["duration"],
@@ -251,7 +329,7 @@ def build_row(path: str, size: int, mtime: float, root_id: Optional[int], storag
         "size": size,
         "mtime": mtime,
         "indexed_at": time.time(),
-        "search": normalize_text(f"{title} {artist} {tags['album']} {tags['genre']} {p.stem}"),
+        "search": normalize_text(f"{title} {artist} {album} {genre} {p.stem}"),
         "downloaded": 0,
         "_tag_error": tags["tag_error"],
     }
@@ -277,7 +355,7 @@ def upsert_rows(conn: sqlite3.Connection, rows: list[dict]) -> None:
 
 
 def index_files(paths: list[str], downloaded: bool = False) -> int:
-    """Indexa arquivos específicos (usado logo após cada download). Devolve quantos foram gravados."""
+    """Indexa arquivos especÃ­ficos (usado logo apÃ³s cada download). Devolve quantos foram gravados."""
     rows: list[dict] = []
     with closing(connect()) as conn:
         for raw in paths:
@@ -307,8 +385,8 @@ def walk_audio(
     root: Path, max_depth: Optional[int], should_stop: Callable[[], bool] = lambda: False
 ) -> Iterator[tuple[str, int, float]]:
     """
-    Gera (caminho, tamanho, mtime) dos arquivos de áudio.
-    max_depth = quantos níveis de subpastas descer (0 = só a pasta raiz; None = sem limite).
+    Gera (caminho, tamanho, mtime) dos arquivos de Ã¡udio.
+    max_depth = quantos nÃ­veis de subpastas descer (0 = sÃ³ a pasta raiz; None = sem limite).
     """
     stack: list[tuple[str, int]] = [(str(root), 0)]
     while stack:
@@ -376,7 +454,7 @@ class RevealRequest(BaseModel):
 @router.post("/estimate")
 def estimate_scan(req: EstimateRequest):
     if req.max_depth is not None and req.max_depth < 0:
-        raise HTTPException(status_code=422, detail="O nível de subpastas não pode ser negativo.")
+        raise HTTPException(status_code=422, detail="O nÃ­vel de subpastas nÃ£o pode ser negativo.")
 
     with closing(connect()) as conn:
         roots = select_roots(conn, req.root_ids)
@@ -466,13 +544,13 @@ def run_scan(state: dict, root_ids: Optional[list[int]], max_depth: Optional[int
             pending: list[tuple] = []
             seen_by_root: dict[int, set[str]] = {}
 
-            # Fase 1: descobrir o que é novo ou mudou
+            # Fase 1: descobrir o que Ã© novo ou mudou
             for root in roots:
                 if SCAN_CANCEL.is_set():
                     break
                 root_path = Path(root["path"])
                 if not root_path.is_dir():
-                    state["warnings"].append(f"Pasta indisponível (desconectada?): {root['path']}")
+                    state["warnings"].append(f"Pasta indisponÃ­vel (desconectada?): {root['path']}")
                     continue
                 seen: set[str] = set()
                 seen_by_root[root["id"]] = seen
@@ -488,10 +566,10 @@ def run_scan(state: dict, root_ids: Optional[list[int]], max_depth: Optional[int
                     if state["discovered"] % 200 == 0:
                         state["current"] = path
 
-            # Fase 2: ler as tags e gravar no índice
+            # Fase 2: ler as tags e gravar no Ã­ndice
             if not SCAN_CANCEL.is_set():
                 state["phase"] = "reading"
-                state["message"] = "Lendo tags das músicas..."
+                state["message"] = "Lendo tags das mÃºsicas..."
                 with ThreadPoolExecutor(max_workers=READ_WORKERS) as pool:
                     for start in range(0, len(pending), READ_CHUNK):
                         if SCAN_CANCEL.is_set():
@@ -506,7 +584,7 @@ def run_scan(state: dict, root_ids: Optional[list[int]], max_depth: Optional[int
                         state["indexed"] += len(rows)
                         state["current"] = chunk[-1][0]
 
-            # Fase 3: remover do índice o que sumiu (só em varredura completa e não cancelada)
+            # Fase 3: remover do Ã­ndice o que sumiu (sÃ³ em varredura completa e nÃ£o cancelada)
             if not SCAN_CANCEL.is_set():
                 state["phase"] = "cleanup"
                 state["message"] = "Finalizando..."
@@ -531,10 +609,10 @@ def run_scan(state: dict, root_ids: Optional[list[int]], max_depth: Optional[int
 
         if SCAN_CANCEL.is_set():
             state["phase"] = "cancelled"
-            state["message"] = "Varredura cancelada. O que já foi lido continua no índice."
+            state["message"] = "Varredura cancelada. O que jÃ¡ foi lido continua no Ã­ndice."
         else:
             state["phase"] = "done"
-            state["message"] = "Varredura concluída."
+            state["message"] = "Varredura concluÃ­da."
     except Exception as exc:
         log.exception("Falha na varredura")
         state["phase"] = "error"
@@ -548,7 +626,7 @@ def run_scan(state: dict, root_ids: Optional[list[int]], max_depth: Optional[int
 def start_scan(req: ScanRequest):
     global SCAN_STATE
     if req.max_depth is not None and req.max_depth < 0:
-        raise HTTPException(status_code=422, detail="O nível de subpastas não pode ser negativo.")
+        raise HTTPException(status_code=422, detail="O nÃ­vel de subpastas nÃ£o pode ser negativo.")
 
     with SCAN_LOCK:
         if SCAN_STATE.get("phase") in ACTIVE_PHASES:
@@ -614,7 +692,7 @@ def add_root(req: RootCreate):
         raise HTTPException(status_code=422, detail="Informe o caminho da pasta.")
     path = Path(raw).expanduser()
     if not path.is_dir():
-        raise HTTPException(status_code=422, detail="Pasta não encontrada. Confira o caminho.")
+        raise HTTPException(status_code=422, detail="Pasta nÃ£o encontrada. Confira o caminho.")
 
     resolved = str(path.resolve())
     storage_type = req.storage_type if req.storage_type in STORAGE_TYPES else guess_storage_type(resolved)
@@ -622,7 +700,7 @@ def add_root(req: RootCreate):
     with closing(connect()) as conn:
         for existing in conn.execute("SELECT path FROM roots"):
             if norm_key(existing["path"]) == norm_key(resolved):
-                raise HTTPException(status_code=409, detail="Essa pasta já está cadastrada.")
+                raise HTTPException(status_code=409, detail="Essa pasta jÃ¡ estÃ¡ cadastrada.")
         cursor = conn.execute(
             "INSERT INTO roots (path, storage_type, label) VALUES (?, ?, ?)",
             (resolved, storage_type, (req.label or "").strip() or None),
@@ -637,7 +715,7 @@ def remove_root(root_id: int):
     with closing(connect()) as conn:
         found = conn.execute("SELECT id FROM roots WHERE id = ?", (root_id,)).fetchone()
         if not found:
-            raise HTTPException(status_code=404, detail="Pasta não encontrada.")
+            raise HTTPException(status_code=404, detail="Pasta nÃ£o encontrada.")
         removed = conn.execute("DELETE FROM tracks WHERE root_id = ?", (root_id,)).rowcount
         conn.execute("DELETE FROM roots WHERE id = ?", (root_id,))
         conn.commit()
@@ -646,42 +724,42 @@ def remove_root(root_id: int):
 
 @router.get("/select-folder")
 def select_folder():
-    return {"path": dialogs.pick_folder("Selecione a pasta de músicas")}
+    return {"path": dialogs.pick_folder("Selecione a pasta de mÃºsicas")}
 
 
 # ---------------------------------------------------------------------------
-# Abrir a pasta da música no Explorador de Arquivos
+# Abrir a pasta da mÃºsica no Explorador de Arquivos
 # ---------------------------------------------------------------------------
 @router.post("/reveal")
 def reveal_in_explorer(req: RevealRequest):
     """
-    Abre o Explorador de Arquivos com a música selecionada.
-    Só aceita músicas que estão no índice (pelo id): não executa caminhos arbitrários.
+    Abre o Explorador de Arquivos com a mÃºsica selecionada.
+    SÃ³ aceita mÃºsicas que estÃ£o no Ã­ndice (pelo id): nÃ£o executa caminhos arbitrÃ¡rios.
     """
     with closing(connect()) as conn:
         row = conn.execute("SELECT path FROM tracks WHERE id = ?", (req.id,)).fetchone()
     if row is None:
-        raise HTTPException(status_code=404, detail="Música não encontrada no índice. Atualize a biblioteca.")
+        raise HTTPException(status_code=404, detail="MÃºsica nÃ£o encontrada no Ã­ndice. Atualize a biblioteca.")
     if not config.IS_WINDOWS:
-        raise HTTPException(status_code=501, detail="Abrir a pasta só está disponível no Windows.")
+        raise HTTPException(status_code=501, detail="Abrir a pasta sÃ³ estÃ¡ disponÃ­vel no Windows.")
 
     path = os.path.normpath(row["path"])
     if '"' in path:
-        raise HTTPException(status_code=422, detail="Caminho inválido.")
+        raise HTTPException(status_code=422, detail="Caminho invÃ¡lido.")
 
     if os.path.isfile(path):
-        # O Explorer devolve código de saída 1 mesmo quando funciona; por isso não checamos o retorno.
+        # O Explorer devolve cÃ³digo de saÃ­da 1 mesmo quando funciona; por isso nÃ£o checamos o retorno.
         subprocess.Popen(f'explorer /select,"{path}"')
         return {"status": "selected"}
 
     folder = os.path.dirname(path)
     if os.path.isdir(folder):
         os.startfile(folder)  # type: ignore[attr-defined]
-        return {"status": "folder", "warning": "O arquivo não existe mais. Abri a pasta dele."}
+        return {"status": "folder", "warning": "O arquivo nÃ£o existe mais. Abri a pasta dele."}
 
     raise HTTPException(
         status_code=404,
-        detail="Pasta não encontrada. Se a música está na nuvem, confira se o Drive/Dropbox/iCloud está conectado.",
+        detail="Pasta nÃ£o encontrada. Se a mÃºsica estÃ¡ na nuvem, confira se o Drive/Dropbox/iCloud estÃ¡ conectado.",
     )
 
 
@@ -714,9 +792,9 @@ def track_to_dict(row: sqlite3.Row) -> dict:
 
 @router.get("")
 def get_library(
-    q: Optional[str] = Query("", description="Busca por título, artista, álbum ou gênero"),
+    q: Optional[str] = Query("", description="Busca por tÃ­tulo, artista, Ã¡lbum ou gÃªnero"),
     source: str = Query("all", description="all | local | gdrive | dropbox | icloud"),
-    genre: str = Query("", description="Gênero exato; '__none__' para músicas sem gênero"),
+    genre: str = Query("", description="GÃªnero exato; '__none__' para mÃºsicas sem gÃªnero"),
     sort: str = Query("recent"),
     limit: int = Query(200, ge=1, le=1000),
     offset: int = Query(0, ge=0),
@@ -771,18 +849,18 @@ def library_genres():
 
 
 # ---------------------------------------------------------------------------
-# Indexação rápida de arquivos recém-baixados
+# IndexaÃ§Ã£o rÃ¡pida de arquivos recÃ©m-baixados
 # ---------------------------------------------------------------------------
 @router.post("/index-path")
 def index_path(req: IndexPathRequest):
     """
-    Indexa um arquivo (e os áudios novos da mesma pasta) ou uma pasta (recursivo).
-    Mantido por compatibilidade: o app já indexa cada download assim que ele termina.
+    Indexa um arquivo (e os Ã¡udios novos da mesma pasta) ou uma pasta (recursivo).
+    Mantido por compatibilidade: o app jÃ¡ indexa cada download assim que ele termina.
     """
     raw = (req.path or "").strip().strip('"')
     target = Path(raw)
     if not target.is_absolute() or not target.exists():
-        raise HTTPException(status_code=422, detail="Caminho inválido ou inexistente.")
+        raise HTTPException(status_code=422, detail="Caminho invÃ¡lido ou inexistente.")
 
     candidates: list[tuple[str, int, float]] = []
     if target.is_file():

@@ -300,10 +300,20 @@ export function LibraryPanel({ gatewayUrl, refreshKey, onLibraryChanged }: Props
   }, [scanActive]);
 
   // ----- Varredura -----
+// ----- Varredura -----
   async function startScan(rootIds: number[] | undefined, maxDepth: number | null) {
     try {
       await api('/scan', jsonPost({ root_ids: rootIds ?? null, max_depth: maxDepth }));
-      setScan(await api<ScanStatus>('/scan/status'));
+      const status = await api<ScanStatus>('/scan/status');
+      setScan(status);
+
+      // Se a varredura foi instantânea e já terminou antes do polling iniciar, atualiza a tela agora
+      if (status.phase === 'done') {
+        wasScanning.current = false;
+        void loadMeta();
+        void fetchTracks(true);
+        onLibraryChanged();
+      }
     } catch (err) {
       setErrorMessage(describeError(err, 'Não foi possível iniciar a varredura.'));
     }

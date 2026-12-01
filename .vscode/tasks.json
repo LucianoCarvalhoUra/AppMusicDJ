@@ -1,0 +1,73 @@
+﻿{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "App: Testar localmente (test-local.ps1)",
+      "type": "shell",
+      "command": "powershell",
+      "args": [
+        "-ExecutionPolicy", "Bypass",
+        "-File", "${workspaceFolder}/desktop/test-local.ps1"
+      ],
+      "group": {
+        "kind": "test",
+        "isDefault": true
+      },
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "clear": true
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "Git: Subir dados para o Git",
+      "type": "shell",
+      "command": "powershell",
+      "args": [
+        "-ExecutionPolicy", "Bypass",
+        "-File", "${workspaceFolder}/scripts/vscode-git.ps1",
+        "-Action", "push",
+        "-Message", "${input:commitMessage}"
+      ],
+      "problemMatcher": []
+    },
+    {
+      "label": "Git: Criar nova versão (Release + Build)",
+      "type": "shell",
+      "command": "powershell",
+      "args": [
+        "-ExecutionPolicy", "Bypass",
+        "-File", "${workspaceFolder}/scripts/vscode-git.ps1",
+        "-Action", "release",
+        "-Version", "${input:newVersion}"
+      ],
+      "problemMatcher": []
+    },
+    {
+      "label": "Git: Iniciar Run Workflow",
+      "type": "shell",
+      "command": "powershell",
+      "args": [
+        "-ExecutionPolicy", "Bypass",
+        "-File", "${workspaceFolder}/scripts/vscode-git.ps1",
+        "-Action", "workflow"
+      ],
+      "problemMatcher": []
+    }
+  ],
+  "inputs": [
+    {
+      "id": "commitMessage",
+      "type": "promptString",
+      "description": "Digite a mensagem do commit",
+      "default": "feat: melhorias no AppMusicDJ"
+    },
+    {
+      "id": "newVersion",
+      "type": "promptString",
+      "description": "Digite o número da nova versão (ex: 1.1.1)",
+      "default": "1.1.1"
+    }
+  ]
+}

@@ -11,7 +11,8 @@ from pathlib import Path
 from typing import Optional
 
 from fastapi import APIRouter, BackgroundTasks, HTTPException
-from mutagen.id3 import ID3, ID3NoHeaderError, TALB, TIT2, TPE1, TRCK
+from mutagen.id3 import ID3, ID3NoHeaderError, TALB, TCON, TIT2, TPE1, TRCK
+from .library import infer_genre
 from pydantic import BaseModel, model_validator
 
 from . import bridge, config, dialogs, library, tools
@@ -245,7 +246,13 @@ def apply_id3_tags_if_needed(mp3_path: Path) -> tuple[str, str]:
         tags.add(TPE1(encoding=3, text=artist))
         changed = True
     if changed:
-        tags.save(mp3_path, v2_version=4)
+        existing_genre = str(tags.get("TCON", "")).strip()
+    if existing_genre.lower() in {"", "music", "m?sica", "musica", "audio", "video"}:
+        detected_genre = infer_genre(Path(mp3_path), artist or str(tags.get("TPE1", "")), album)
+        if detected_genre:
+            tags.delall("TCON")
+            tags.add(TCON(encoding=3, text=detected_genre))
+    tags.save(mp3_path, v2_version=4)
 
     return artist, title
 
