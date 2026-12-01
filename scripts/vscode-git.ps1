@@ -12,13 +12,25 @@ switch ($Action) {
     "push" {
         Write-Host "==> Preparando arquivos e enviando para o GitHub..." -ForegroundColor Cyan
         git add -A
-        $status = git status --porcelain
-        if (-not $status) {
-            Write-Host "Nenhuma alteracao pendente para enviar." -ForegroundColor Yellow
-            exit 0
+        if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
         }
-        git commit -m $Message
-        git push
+
+        $status = git status --porcelain
+        if ($status) {
+            git -c gc.auto=0 -c maintenance.auto=false commit -m $Message
+            if ($LASTEXITCODE -ne 0) {
+                exit $LASTEXITCODE
+            }
+        } else {
+            Write-Host "Nenhuma alteracao pendente para commit; verificando commits locais para envio." -ForegroundColor Yellow
+        }
+
+        git -c gc.auto=0 -c maintenance.auto=false push
+        if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+        }
+
         Write-Host "Concluido! Alteracoes enviadas para o Git." -ForegroundColor Green
     }
 
