@@ -1,4 +1,4 @@
-# Arquitetura e Regras de Desenvolvimento — DJ Crate Manager
+# Arquitetura e Regras de Desenvolvimento — App Music DJ
 
 Você é um arquiteto de software sênior auxiliando no desenvolvimento de um gerenciador e downloader de faixas de áudio (MP3 320kbps) integrado aos softwares de DJ **Rekordbox** e **Algoriddim djay Pro**.
 

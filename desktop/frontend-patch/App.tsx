@@ -102,7 +102,7 @@ export default function App() {
           <div className="flex items-center gap-3">
             <Disc3 className="w-6 h-6 text-emerald-400" />
             <div>
-              <h1 className="font-semibold text-base">DJ Crate Manager</h1>
+              <h1 className="font-semibold text-base">App Music DJ</h1>
               <p className="text-xs text-zinc-400">Batch Audio Downloader • Rekordbox & djay</p>
             </div>
           </div>

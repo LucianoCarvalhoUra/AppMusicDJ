@@ -39,7 +39,7 @@ DB_PATH = Path(os.getenv("STORAGE_DB", "").strip() or DATA_DIR / "library_index.
 
 # Onde as músicas baixadas são salvas quando a pessoa não escolhe uma pasta
 DEFAULT_MUSIC_DIR = Path(
-    os.getenv("DJCRATE_MUSIC_DIR", "").strip() or Path.home() / "Music" / "DJ Crate Manager"
+    os.getenv("DJCRATE_MUSIC_DIR", "").strip() or Path.home() / "Music" / "App Music DJ"
 ).expanduser()
 EXPORT_DIR = Path(os.getenv("DJCRATE_EXPORT_DIR", "").strip() or DEFAULT_MUSIC_DIR / "_dj_export")
 

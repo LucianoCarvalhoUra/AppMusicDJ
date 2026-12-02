@@ -1,6 +1,6 @@
-# DJ Crate Manager — aplicativo local para Windows
+# App Music DJ — aplicativo local para Windows
 
-Um único programa (`DJCrateManager.exe`) que reúne o que antes eram 5 processos
+Um único programa (`AppMusicDJ.exe`) que reúne o que antes eram 5 processos
 (gateway Node, ms-downloader, ms-storage, ms-dj-bridge e Redis):
 
 - baixa músicas com o **yt-dlp** (sem `.bat`), converte com o **ffmpeg** e resolve o desafio do YouTube com o **Deno**;
@@ -56,7 +56,7 @@ Opções úteis: `-SkipInstaller`, `-SkipFrontend`, `-RefreshTools` e `-FfmpegVa
    Clique com o botão direito nele para: abrir o app, abrir a pasta de músicas, abrir a exportação do
    Rekordbox, abrir a pasta de logs ou **Sair**.
 4. **Baixar:** aba "Baixar MP3 (Link)". Cole o link (ou ligue "Vários links"), escolha o modo e clique em baixar.
-   Sem escolher pasta, as músicas vão para `Músicas\DJ Crate Manager`.
+   Sem escolher pasta, as músicas vão para `Músicas\App Music DJ`.
 5. **Mixes:** modo 9 → "Buscar faixas" → edite os nomes, desmarque o que não quiser → "Baixar N faixas".
 6. **Biblioteca:** aba "Biblioteca DJ" → "Pastas da biblioteca" → adicione suas pastas (para Drive/Dropbox/iCloud,
    use a pasta sincronizada no PC) → "Atualizar biblioteca".
@@ -71,7 +71,7 @@ Opções úteis: `-SkipInstaller`, `-SkipFrontend`, `-RefreshTools` e `-FfmpegVa
 10. **Metadados online (opcional):** o enriquecimento consulta MusicBrainz e Cover Art Archive. A consulta
     manual é iniciada por faixa; a opção de enriquecer downloads futuros fica desligada por padrão. Ao habilitá-la,
     título e artista são enviados aos serviços para buscar metadados e capa.
-11. **Rekordbox:** o app mantém `Músicas\DJ Crate Manager\_dj_export\rekordbox.xml` atualizado com o que você baixa.
+11. **Rekordbox:** o app mantém `Músicas\App Music DJ\_dj_export\rekordbox.xml` atualizado com o que você baixa.
    No Rekordbox: *Preferências → Avançado → Banco de dados → rekordbox xml* → aponte para esse arquivo.
 12. **yt-dlp parou de baixar?** Clique em **Atualizar yt-dlp** (rodapé do formulário). O YouTube muda com
    frequência e isso resolve a maior parte dos erros.
@@ -82,9 +82,9 @@ Abrir o atalho de novo com o app já rodando só traz o navegador de volta (não
 
 | O quê | Onde |
 |---|---|
-| Índice da biblioteca, logs, yt-dlp atualizável | `%LOCALAPPDATA%\DJCrateManager\` |
-| Músicas baixadas | `Músicas\DJ Crate Manager` (ou a pasta que você escolher) |
-| Programa | `%LOCALAPPDATA%\Programs\DJCrateManager\` |
+| Índice da biblioteca, logs, yt-dlp atualizável | `%LOCALAPPDATA%\AppMusicDJ\` |
+| Músicas baixadas | `Músicas\App Music DJ` (ou a pasta que você escolher) |
+| Programa | `%LOCALAPPDATA%\Programs\AppMusicDJ\` |
 
 Desinstalar remove o programa; seus dados e músicas **não** são apagados.
 
@@ -121,11 +121,11 @@ Mantenha as pastas antigas como backup até confirmar que tudo funciona.
 | Sintoma | O que fazer |
 |---|---|
 | SmartScreen avisa | **Mais informações → Executar assim mesmo.** Para eliminar o aviso é preciso assinar o instalador com certificado de código (pago). |
-| O antivírus bloqueia ou apaga o programa | Falso positivo comum em programas empacotados. Adicione `%LOCALAPPDATA%\Programs\DJCrateManager` às exceções. Assinatura digital reduz isso. |
-| O navegador não abre | Clique no ícone da bandeja → Abrir. Ou acesse `http://127.0.0.1:8765` (a porta pode ser a seguinte se a 8765 estiver ocupada: veja `%LOCALAPPDATA%\DJCrateManager\port.txt`). |
+| O antivírus bloqueia ou apaga o programa | Falso positivo comum em programas empacotados. Adicione `%LOCALAPPDATA%\Programs\AppMusicDJ` às exceções. Assinatura digital reduz isso. |
+| O navegador não abre | Clique no ícone da bandeja → Abrir. Ou acesse `http://127.0.0.1:8765` (a porta pode ser a seguinte se a 8765 estiver ocupada: veja `%LOCALAPPDATA%\AppMusicDJ\port.txt`). |
 | Erro "Sign in to confirm you're not a bot" / 403 | Botão **Atualizar yt-dlp**. Se persistir, aguarde alguns minutos (limite do YouTube para o seu IP). |
 | Algo não funciona e não há mensagem | Bandeja → **Abrir pasta de logs** → `app.log`. |
-| Verificar o pacote | `DJCrateManager.exe --selftest` grava `logs\selftest.json` com o resultado de cada verificação. |
+| Verificar o pacote | `AppMusicDJ.exe --selftest` grava `logs\selftest.json` com o resultado de cada verificação. |
 
 ---
 

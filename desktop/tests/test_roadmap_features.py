@@ -93,6 +93,34 @@ def test_raw_genres_are_normalized_for_set_generation(client, tmp_dir):
         delete_track(track_id)
 
 
+def test_library_track_id_lookup_respects_active_filters(client, tmp_dir):
+    path = tmp_dir / "event track.mp3"
+    path.write_bytes(b"audio bytes used by event lookup")
+    track_id = f"event-{uuid.uuid4().hex[:12]}"
+    insert_track(path, track_id, title="Night Drive", artist="DJ Test", genre="Samba")
+    with library.closing(library.connect()) as conn:
+        conn.execute(
+            "UPDATE tracks SET album=?,search=? WHERE id=?",
+            ("Blue Moon", library.normalize_text("Night Drive DJ Test Blue Moon Samba"), track_id),
+        )
+        conn.commit()
+
+    try:
+        matched = client.get("/api/library", params={
+            "track_id": track_id,
+            "q": "blue moon",
+            "genre": "Samba",
+        })
+        assert matched.status_code == 200
+        assert [track["id"] for track in matched.json()["tracks"]] == [track_id]
+
+        excluded = client.get("/api/library", params={"track_id": track_id, "genre": "MPB"})
+        assert excluded.status_code == 200
+        assert excluded.json()["tracks"] == []
+    finally:
+        delete_track(track_id)
+
+
 def test_energy_analysis_and_hot_cues_are_bounded_and_ordered():
     waveform = [[0.1, 0.1, 0.1] for _ in range(120)]
     waveform[12] = [0.3, 0.3, 0.3]

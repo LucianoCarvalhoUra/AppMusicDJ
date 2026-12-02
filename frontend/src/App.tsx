@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import { Disc3 } from 'lucide-react';
 import type { DownloadJob } from './types';
 import { DownloadPanel } from './components/DownloadPanel';
+import { AiStudioPanel } from './components/AiStudioPanel';
 import { LibraryPanel } from './components/LibraryPanel';
 import { SetGeneratorView } from './components/set-generator/SetGeneratorView';
 
@@ -28,7 +29,7 @@ function mergeJob(prev: DownloadJob | undefined, incoming: DownloadJob): Downloa
 }
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState<'download' | 'library' | 'generator'>('download');
+  const [activeTab, setActiveTab] = useState<'download' | 'library' | 'generator' | 'ai'>('download');
   const [downloads, setDownloads] = useState<Record<string, DownloadJob>>({});
   const [libraryTotal, setLibraryTotal] = useState(0);
   const [libraryRefreshKey, setLibraryRefreshKey] = useState(0);
@@ -140,6 +141,17 @@ export default function App() {
             >
               Gerador de Set
             </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('ai')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
+                activeTab === 'ai'
+                  ? 'bg-emerald-500 text-zinc-950 font-semibold'
+                  : 'text-zinc-300 hover:text-white hover:bg-zinc-800'
+              }`}
+            >
+              IA Copilot
+            </button>
           </nav>
         </div>
       </header>
@@ -157,6 +169,8 @@ export default function App() {
               setActiveTab('generator');
             }}
           />
+        ) : activeTab === 'ai' ? (
+          <AiStudioPanel />
         ) : (
           <SetGeneratorView
             gatewayUrl={GATEWAY_URL}

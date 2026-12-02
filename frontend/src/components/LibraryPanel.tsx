@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ChevronDown,
@@ -42,6 +42,7 @@ const DEPTH_OPTIONS = [
 interface LibraryTrack extends LocalTrack {
   duration?: number;
   bitrate?: number;
+  mtime?: number;
   year?: string;
   genre_normalized?: string;
   camelot_key?: string;
@@ -178,6 +179,63 @@ function trackGenre(track: LibraryTrack): string {
   return 'Sem gênero';
 }
 
+function normalizeSearchText(value: string): string {
+  return value.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+}
+
+function compareTrackText(left: string, right: string): number {
+  const normalizedLeft = left.toLowerCase();
+  const normalizedRight = right.toLowerCase();
+  return normalizedLeft < normalizedRight ? -1 : normalizedLeft > normalizedRight ? 1 : 0;
+}
+
+function compareTracks(left: LibraryTrack, right: LibraryTrack, sort: string): number {
+  if (sort === 'recent') return (right.mtime ?? 0) - (left.mtime ?? 0);
+  if (sort === 'artist') {
+    return compareTrackText(left.artist, right.artist) || compareTrackText(left.title, right.title);
+  }
+  if (sort === 'title') return compareTrackText(left.title, right.title);
+  return compareTrackText(left.genre, right.genre) || compareTrackText(left.artist, right.artist);
+}
+
+function appendUniqueTracks(current: LibraryTrack[], page: LibraryTrack[], sort: string): LibraryTrack[] {
+  const next = [...current];
+  for (const track of page) {
+    const index = next.findIndex(
+      (existing) => existing.id === track.id || existing.file_path === track.file_path
+    );
+    if (index >= 0) next[index] = { ...next[index], ...track };
+    else next.push(track);
+  }
+  return next.sort((left, right) => compareTracks(left, right, sort));
+}
+
+function upsertTracks(
+  current: LibraryTrack[],
+  updates: LibraryTrack[],
+  eventTrackId: string | undefined,
+  sort: string
+): LibraryTrack[] {
+  const next = [...current];
+  const additions: LibraryTrack[] = [];
+  for (const update of updates) {
+    const index = next.findIndex(
+      (track) => track.id === update.id || track.file_path === update.file_path
+    );
+    if (index >= 0) {
+      next[index] = { ...next[index], ...update };
+    } else {
+      additions.push(update);
+    }
+  }
+
+  const updatedIds = new Set(updates.map((track) => track.id));
+  const reconciled = eventTrackId && !updatedIds.has(eventTrackId)
+    ? next.filter((track) => track.id !== eventTrackId)
+    : next;
+  return [...reconciled, ...additions].sort((left, right) => compareTracks(left, right, sort));
+}
+
 function extractDetail(data: unknown): string {
   if (!data || typeof data !== 'object') return '';
   const detail = (data as { detail?: unknown }).detail;
@@ -252,6 +310,18 @@ export function LibraryPanel({ gatewayUrl, refreshKey, onLibraryChanged, onGener
   const [rootsOpen, setRootsOpen] = useState(false);
   const [groupedView, setGroupedView] = useState(false);
   const [collapsedGenres, setCollapsedGenres] = useState<Record<string, boolean>>({});
+  const [genreContextMenu, setGenreContextMenu] = useState<{ x: number; y: number; name: string; isCollapsed: boolean } | null>(null);
+  useEffect(() => {
+    if (!genreContextMenu) return;
+    const close = () => setGenreContextMenu(null);
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') close(); };
+    window.addEventListener('click', close);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('click', close);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [genreContextMenu]);
   const [editingGenreTrack, setEditingGenreTrack] = useState<string | null>(null);
   const [groupByAlbum, setGroupByAlbum] = useState(false);
   const [crates, setCrates] = useState<SmartCrate[]>([]);
@@ -274,6 +344,10 @@ export function LibraryPanel({ gatewayUrl, refreshKey, onLibraryChanged, onGener
   const [watcherNotice, setWatcherNotice] = useState('');
   const [autoEnrichment, setAutoEnrichment] = useState(false);
   const audioRequestId = useRef(0);
+  const fetchTracksRef = useRef<
+    (reset: boolean, merge?: boolean, eventTrackId?: string) => Promise<void>
+  >(async () => undefined);
+  const recentTrackNotices = useRef(new Map<string, number>());
 
   const [scan, setScan] = useState<ScanStatus>({ phase: 'idle' });
   const [pending, setPending] = useState<PendingScan | null>(null);
@@ -285,7 +359,17 @@ export function LibraryPanel({ gatewayUrl, refreshKey, onLibraryChanged, onGener
   const [addingRoot, setAddingRoot] = useState(false);
 
   const requestSeq = useRef(0);
+  const nextOffset = useRef(0);
   const wasScanning = useRef(false);
+  const currentFilters = {
+    debouncedQuery,
+    source,
+    genre,
+    sort,
+    selectedCrate,
+  };
+  const currentFiltersRef = useRef(currentFilters);
+  currentFiltersRef.current = currentFilters;
 
   const scanActive = scan.phase === 'walking' || scan.phase === 'reading' || scan.phase === 'cleanup';
 
@@ -322,29 +406,63 @@ export function LibraryPanel({ gatewayUrl, refreshKey, onLibraryChanged, onGener
     }
   }
 
-  async function fetchTracks(reset: boolean) {
-    const seq = ++requestSeq.current;
-    setLoadingTracks(true);
+  async function fetchTracks(reset: boolean, merge = false, eventTrackId?: string) {
+    const seq = merge ? null : ++requestSeq.current;
+    if (seq !== null) setLoadingTracks(true);
     try {
+      const offset = reset ? 0 : nextOffset.current;
       const params = new URLSearchParams({
         q: debouncedQuery,
         source,
         sort,
         limit: String(PAGE_SIZE),
-        offset: String(reset ? 0 : tracks.length),
+        offset: String(offset),
       });
       if (genre) params.set('genre', genre);
       if (selectedCrate !== null) params.set('crate_id', String(selectedCrate));
-      const data = await api<{ total: number; tracks: LibraryTrack[] }>(`?${params}`);
-      if (seq !== requestSeq.current) return; // resposta antiga
+      const eventParams = eventTrackId ? new URLSearchParams(params) : null;
+      if (eventParams && eventTrackId) {
+        eventParams.set('track_id', eventTrackId);
+        eventParams.set('limit', '1');
+        eventParams.set('offset', '0');
+      }
+      const [data, eventTrackData] = await Promise.all([
+        api<{ total: number; tracks: LibraryTrack[] }>(`?${params}`),
+        eventParams
+          ? api<{ total: number; tracks: LibraryTrack[] }>(`?${eventParams}`)
+          : Promise.resolve(null),
+      ]);
+      if (seq !== null && seq !== requestSeq.current) return; // resposta antiga
+      if (merge && (
+        currentFiltersRef.current.debouncedQuery !== debouncedQuery
+        || currentFiltersRef.current.source !== source
+        || currentFiltersRef.current.genre !== genre
+        || currentFiltersRef.current.sort !== sort
+        || currentFiltersRef.current.selectedCrate !== selectedCrate
+      )) return;
       setTotalMatches(data.total);
-      setTracks((prev) => (reset ? data.tracks : [...prev, ...data.tracks]));
+      if (merge) {
+        setTracks((prev) => upsertTracks(
+          prev,
+          [...data.tracks, ...(eventTrackData?.tracks ?? [])],
+          eventTrackId,
+          sort
+        ));
+      } else {
+        if (reset) nextOffset.current = data.tracks.length;
+        else nextOffset.current = offset + data.tracks.length;
+        setTracks((prev) => (reset ? data.tracks : appendUniqueTracks(prev, data.tracks, sort)));
+      }
     } catch (err) {
-      if (seq === requestSeq.current) setErrorMessage(describeError(err, 'Falha ao buscar músicas.'));
+      if (seq === null || seq === requestSeq.current) {
+        setErrorMessage(describeError(err, 'Falha ao buscar músicas.'));
+      }
     } finally {
-      if (seq === requestSeq.current) setLoadingTracks(false);
+      if (seq !== null && seq === requestSeq.current) setLoadingTracks(false);
     }
   }
+
+  fetchTracksRef.current = fetchTracks;
 
   // Debounce da busca
   useEffect(() => {
@@ -403,9 +521,21 @@ export function LibraryPanel({ gatewayUrl, refreshKey, onLibraryChanged, onGener
         const data = JSON.parse(event.data);
         if (data.type !== 'track_indexed' && data.type !== 'track_enriched' && data.type !== 'analysis_completed') return;
         if (data.type === 'track_indexed') {
-          setWatcherNotice(`Nova faixa indexada: ${data.title} (${data.genre} • ${data.bpm ? `${Math.round(data.bpm)} BPM` : 'BPM pendente'})`);
+          const trackKey = String(data.track_id ?? data.path ?? `${data.title ?? ''}\u0000${data.artist ?? ''}`);
+          const now = Date.now();
+          for (const [key, shownAt] of recentTrackNotices.current) {
+            if (now - shownAt >= 10000) recentTrackNotices.current.delete(key);
+          }
+          if (!recentTrackNotices.current.has(trackKey)) {
+            recentTrackNotices.current.set(trackKey, now);
+            setWatcherNotice(`Nova faixa indexada: ${data.title} (${data.genre} • ${data.bpm ? `${Math.round(data.bpm)} BPM` : 'BPM pendente'})`);
+          }
         }
-        void fetchTracks(true);
+        void fetchTracksRef.current(
+          true,
+          true,
+          typeof data.track_id === 'string' ? data.track_id : undefined
+        );
         void loadMeta();
         onLibraryChanged();
       } catch {
@@ -743,12 +873,27 @@ export function LibraryPanel({ gatewayUrl, refreshKey, onLibraryChanged, onGener
   };
 
   const noTracksYet = (stats?.total ?? 0) === 0;
+  const normalizedQuery = normalizeSearchText(query).trim();
+  const visibleTracks = useMemo(() => {
+    if (!normalizedQuery) return tracks;
+    const terms = normalizedQuery.split(/\s+/);
+    return tracks.filter((track) => {
+      const searchable = normalizeSearchText([
+        track.title,
+        track.artist,
+        track.album,
+        track.genre,
+        track.genre_normalized ?? '',
+      ].join(' '));
+      return terms.every((term) => searchable.includes(term));
+    });
+  }, [normalizedQuery, tracks]);
   const selectedEstimate = pending ? (pending.mode === 'partial' ? pending.partial : pending.full) : null;
   const genreTabs = genres
     .filter((item) => item.genre && item.genre !== 'Sem gênero')
     .sort((a, b) => b.count - a.count || a.genre.localeCompare(b.genre, 'pt-BR'));
   const noGenreCount = genres.find((item) => item.genre === 'Sem gênero')?.count ?? 0;
-  const groupedTracks = tracks.reduce<Record<string, LibraryTrack[]>>((groups, track) => {
+  const groupedTracks = visibleTracks.reduce<Record<string, LibraryTrack[]>>((groups, track) => {
     const name = groupByAlbum ? (track.album || 'Sem álbum') : trackGenre(track);
     (groups[name] ??= []).push(track);
     return groups;
@@ -918,20 +1063,38 @@ export function LibraryPanel({ gatewayUrl, refreshKey, onLibraryChanged, onGener
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-3 text-xs">
-            <select
-              value={sort}
-              onChange={(e) => setSort(e.target.value)}
-              className="bg-zinc-950 border border-zinc-800 rounded-lg px-2.5 py-1.5 focus:outline-none focus:border-emerald-500"
-            >
-              <option value="recent">Mais recentes</option>
-              <option value="artist">Artista (A–Z)</option>
-              <option value="title">Título (A–Z)</option>
-              <option value="genre">Gênero (A–Z)</option>
-            </select>
-          </div>
-
+        <div className="flex flex-wrap items-center gap-3">
+          <label className="flex flex-1 max-w-md min-w-0 items-center gap-2 rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-2">
+            <Search className="w-4 h-4 text-zinc-500 shrink-0" />
+            <input
+              type="search"
+              value={query}
+              placeholder="Buscar música, artista, álbum ou gênero..."
+              aria-label="Buscar música, artista, álbum ou gênero"
+              onChange={(event) => setQuery(event.target.value)}
+              className="w-full min-w-0 bg-transparent text-xs focus:outline-none"
+            />
+            {query ? (
+              <button
+                type="button"
+                onClick={() => setQuery('')}
+                aria-label="Limpar busca"
+                className="shrink-0 text-zinc-500 hover:text-zinc-200"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            ) : null}
+          </label>
+          <select
+            value={sort}
+            onChange={(e) => setSort(e.target.value)}
+            className="bg-zinc-950 border border-zinc-800 rounded-lg px-2.5 py-1.5 text-xs focus:outline-none focus:border-emerald-500"
+          >
+            <option value="recent">Mais recentes</option>
+            <option value="artist">Artista (A–Z)</option>
+            <option value="title">Título (A–Z)</option>
+            <option value="genre">Gênero (A–Z)</option>
+          </select>
           <button
             type="button"
             onClick={() => void beginScan()}
@@ -1457,7 +1620,7 @@ export function LibraryPanel({ gatewayUrl, refreshKey, onLibraryChanged, onGener
 
       {/* Lista de músicas */}
       <div className="space-y-3">
-        {tracks.length === 0 && !loadingTracks ? (
+        {visibleTracks.length === 0 && !loadingTracks ? (
           <div className="text-center py-16 border border-dashed border-zinc-800 rounded-xl text-zinc-500 text-sm">
             {noTracksYet
               ? 'Nenhuma música indexada ainda. Clique em "Atualizar biblioteca" para indexar as pastas.'
@@ -1467,19 +1630,9 @@ export function LibraryPanel({ gatewayUrl, refreshKey, onLibraryChanged, onGener
           <>
             <div className="flex flex-wrap items-center justify-between gap-3">
               <p className="text-xs text-zinc-500 px-1">
-                Mostrando {tracks.length.toLocaleString('pt-BR')} de {totalMatches.toLocaleString('pt-BR')} músicas
+                Mostrando {visibleTracks.length.toLocaleString('pt-BR')} de {totalMatches.toLocaleString('pt-BR')} músicas
               </p>
               <div className="flex items-center gap-2">
-                <label className="flex items-center gap-2 w-64 max-w-full rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-2">
-                  <Search className="w-4 h-4 text-zinc-500 shrink-0" />
-                  <input
-                    type="search"
-                    value={query}
-                    placeholder="Buscar título, artista ou álbum..."
-                    onChange={(event) => setQuery(event.target.value)}
-                    className="w-full min-w-0 bg-transparent text-xs focus:outline-none"
-                  />
-                </label>
                 <div className="flex items-center rounded-lg border border-zinc-800 bg-zinc-900 p-0.5 text-xs">
                   <button
                     type="button"
@@ -1519,7 +1672,13 @@ export function LibraryPanel({ gatewayUrl, refreshKey, onLibraryChanged, onGener
                       ?? groupedTracks[name].length;
                   return (
                     <section key={name} className="rounded-xl border border-zinc-800 bg-zinc-900/30 overflow-hidden">
-                      <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5">
+                      <div
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          setGenreContextMenu({ x: e.clientX, y: e.clientY, name, isCollapsed });
+                        }}
+                        className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 select-none"
+                      >
                         <button
                           type="button"
                           onClick={() => setCollapsedGenres((prev) => ({ ...prev, [name]: !isCollapsed }))}
@@ -1544,7 +1703,53 @@ export function LibraryPanel({ gatewayUrl, refreshKey, onLibraryChanged, onGener
                     </section>
                   );
                 })
-              : tracks.map(renderTrack)}
+                : visibleTracks.map(renderTrack)}
+            {genreContextMenu && (
+              <div
+                style={{ top: genreContextMenu.y, left: genreContextMenu.x }}
+                onClick={(e) => e.stopPropagation()}
+                className="fixed z-50 min-w-[200px] rounded-xl border border-zinc-700 bg-zinc-900/95 backdrop-blur-md p-1.5 shadow-2xl shadow-black/70 text-xs text-zinc-200"
+              >
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCollapsedGenres((prev) => ({
+                      ...prev,
+                      [genreContextMenu.name]: !genreContextMenu.isCollapsed,
+                    }));
+                    setGenreContextMenu(null);
+                  }}
+                  className="w-full text-left px-3 py-2 rounded-lg hover:bg-zinc-800 hover:text-emerald-400 transition-colors flex items-center justify-between"
+                >
+                  <span>{genreContextMenu.isCollapsed ? 'Expandir este grupo' : 'Recolher (colapsar) este grupo'}</span>
+                </button>
+                <div className="my-1 h-px bg-zinc-800" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next: Record<string, boolean> = {};
+                    groupedGenreNames.forEach((g) => { next[g] = false; });
+                    setCollapsedGenres(next);
+                    setGenreContextMenu(null);
+                  }}
+                  className="w-full text-left px-3 py-2 rounded-lg hover:bg-zinc-800 transition-colors"
+                >
+                  Expandir todos os grupos
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next: Record<string, boolean> = {};
+                    groupedGenreNames.forEach((g) => { next[g] = true; });
+                    setCollapsedGenres(next);
+                    setGenreContextMenu(null);
+                  }}
+                  className="w-full text-left px-3 py-2 rounded-lg hover:bg-zinc-800 transition-colors"
+                >
+                  Recolher (colapsar) todos os grupos
+                </button>
+              </div>
+            )}
 
             {tracks.length < totalMatches && (
               <div className="flex justify-center pt-2">
@@ -1561,7 +1766,7 @@ export function LibraryPanel({ gatewayUrl, refreshKey, onLibraryChanged, onGener
             )}
           </>
         )}
-        {loadingTracks && tracks.length === 0 && (
+        {loadingTracks && visibleTracks.length === 0 && (
           <div className="flex justify-center py-10 text-zinc-500">
             <Loader2 className="w-5 h-5 animate-spin" />
           </div>
@@ -1569,7 +1774,7 @@ export function LibraryPanel({ gatewayUrl, refreshKey, onLibraryChanged, onGener
       </div>
       <AudioTransitionDock
         gatewayUrl={gatewayUrl}
-        tracks={tracks.map((track) => ({
+        tracks={visibleTracks.map((track) => ({
           id: track.id,
           title: track.title,
           artist: track.artist,

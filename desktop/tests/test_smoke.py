@@ -36,7 +36,7 @@ def wait_scan(client, timeout: float = 20.0) -> dict:
 def test_health_and_info(client):
     assert client.get("/health").json()["status"] == "ok"
     info = client.get("/api/app/info").json()
-    assert info["app"] == "dj-crate-manager"
+    assert info["app"] == "app-music-dj"
     assert info["tools"]["yt_dlp"] is True
 
 

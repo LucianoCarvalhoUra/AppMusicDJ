@@ -33,7 +33,7 @@ class SearchProviderTests(unittest.TestCase):
         self.assertIsNotNone(track)
         self.assertEqual(
             track.download_url,
-            "https://discoveryprovider.audius.co/v1/tracks/track-1/download?app_name=DJCrateManager",
+            "https://discoveryprovider.audius.co/v1/tracks/track-1/download?app_name=AppMusicDJ",
         )
         self.assertNotIn("example.invalid", track.download_url)
         self.assertEqual(track.bitrate, 0)

@@ -16,6 +16,25 @@ log = logging.getLogger("djcrate.watcher")
 SUPPORTED = library.SUPPORTED_EXTENSIONS
 
 
+_RECENT_EVENTS: dict[str, float] = {}
+_COOLDOWN_SECONDS = 15.0
+
+
+def _should_skip_event(path_str: str) -> bool:
+    import time
+    now = time.monotonic()
+    last = _RECENT_EVENTS.get(path_str, 0.0)
+    if now - last < _COOLDOWN_SECONDS:
+        return True
+    _RECENT_EVENTS[path_str] = now
+    # Limpa entradas antigas
+    if len(_RECENT_EVENTS) > 500:
+        cutoff = now - _COOLDOWN_SECONDS
+        for k in [k for k, v in _RECENT_EVENTS.items() if v < cutoff]:
+            _RECENT_EVENTS.pop(k, None)
+    return False
+
+
 class LibraryWatcher:
     def __init__(self) -> None:
         self._lock = threading.RLock()

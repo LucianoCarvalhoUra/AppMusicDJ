@@ -10,9 +10,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import APP_ID, __version__, bridge, config, downloader, library, tools, playlists
+from . import APP_ID, ai_copilot, __version__, bridge, config, downloader, library, tools, playlists
 from .crates import router as crates_router
-from .enricher import router as enricher_router, settings_router as enrichment_settings_router
+from .enricher import router as enricher_router, settings_router as enrichment_settings_router, trigger_background_enrichment
 from .hub import hub
 from .hygiene import router as hygiene_router
 from .watcher import watcher
@@ -86,6 +86,8 @@ def create_app(port: Optional[int] = None) -> FastAPI:
     app.include_router(playlists.router)
     app.include_router(enricher_router)
     app.include_router(enrichment_settings_router)
+    app.include_router(ai_copilot.router)
+    trigger_background_enrichment()
     app.include_router(crates_router)
     app.include_router(hygiene_router)
 

@@ -39,7 +39,7 @@ def default_db_path() -> Path:
         db_file.parent.mkdir(parents=True, exist_ok=True)
         return db_file
     base = os.getenv("LOCALAPPDATA")
-    folder = Path(base) / "DJCrateManager" if base else PROJECT_ROOT / "local_library"
+    folder = Path(base) / "AppMusicDJ" if base else PROJECT_ROOT / "local_library"
     folder.mkdir(parents=True, exist_ok=True)
     return folder / "library_index.db"
 

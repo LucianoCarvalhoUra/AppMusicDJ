@@ -76,7 +76,7 @@ def _cover_bytes(client: httpx.Client, releases: list[dict]) -> bytes | None:
 def enrich_track(track_id: str) -> dict:
     with closing(library.connect()) as conn:
         row = conn.execute(
-            "SELECT id,path,title,artist,genre,year,cover_art_path FROM tracks WHERE id=?", (track_id,)
+            "SELECT id,path,title,artist,album,genre,year,cover_art_path FROM tracks WHERE id=?", (track_id,)
         ).fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="Faixa não encontrada.")
@@ -162,7 +162,9 @@ def enrich_track(track_id: str) -> dict:
             conn.execute(
                 "UPDATE tracks SET genre=?,genre_raw=?,genre_normalized=?,search=? WHERE id=?",
                 (genre, genre, normalize_genre(genre),
-                 library.normalize_text(f"{row['title']} {row['artist']} {genre}"), track_id),
+                 library.normalize_text(
+                     f"{row['title']} {row['artist']} {row['album'] or ''} {genre}"
+                 ), track_id),
             )
         if cover_path:
             conn.execute("UPDATE tracks SET cover_art_path=? WHERE id=?", (cover_path, track_id))
@@ -188,6 +190,54 @@ def api_track_cover(track_id: str):
     return FileResponse(cover, media_type="image/jpeg")
 
 
+_BG_ENRICH_LOCK = threading.Lock()
+_BG_ENRICH_RUNNING = False
+
+
+def _background_enrich_worker() -> None:
+    """Varre silenciosamente faixas sem capa, ano ou genero em baixa prioridade."""
+    global _BG_ENRICH_RUNNING
+    try:
+        with connect() as conn:
+            cols = [r[1] for r in conn.execute("PRAGMA table_info(tracks)").fetchall()]
+            conds = ["COALESCE(year, '') = ''", "COALESCE(genre, '') = ''"]
+            if "cover_path" in cols:
+                conds.append("COALESCE(cover_path, '') = ''")
+            where_sql = " OR ".join(conds)
+            rows = conn.execute(
+                f"SELECT id FROM tracks WHERE ({where_sql}) AND COALESCE(title, '') != '' ORDER BY rowid DESC"
+            ).fetchall()
+
+        for row in rows:
+            if not auto_enrichment_enabled():
+                break
+            track_id = row[0] if isinstance(row, tuple) else row["id"]
+            try:
+                enrich_track(str(track_id))
+            except Exception:
+                # Silencioso: ignora faixas nao encontradas no MusicBrainz sem travar a fila
+                pass
+            time.sleep(0.35)
+    except Exception as exc:
+        log.debug("Worker silencioso de enriquecimento finalizado: %s", exc)
+    finally:
+        with _BG_ENRICH_LOCK:
+            _BG_ENRICH_RUNNING = False
+
+
+def trigger_background_enrichment() -> None:
+    """Inicia a varredura em background caso ainda nao esteja rodando."""
+    global _BG_ENRICH_RUNNING
+    if not auto_enrichment_enabled():
+        return
+    with _BG_ENRICH_LOCK:
+        if _BG_ENRICH_RUNNING:
+            return
+        _BG_ENRICH_RUNNING = True
+    t = threading.Thread(target=_background_enrich_worker, name="djcrate-bg-enrich", daemon=True)
+    t.start()
+
+
 class AutoEnrichRequest(BaseModel):
     enabled: bool
 
@@ -208,6 +258,8 @@ def set_auto_enrichment(payload: AutoEnrichRequest):
             ("1" if payload.enabled else "0",),
         )
         conn.commit()
+    if payload.enabled:
+        trigger_background_enrichment()
     return {"enabled": payload.enabled}
 
 

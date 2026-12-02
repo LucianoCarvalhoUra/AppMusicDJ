@@ -12,7 +12,7 @@ from typing import Optional
 
 from fastapi import APIRouter, BackgroundTasks, HTTPException
 from mutagen.id3 import ID3, ID3NoHeaderError, TALB, TCON, TIT2, TPE1, TRCK
-from .library import infer_genre
+from .library import index_single_file, infer_genre
 from pydantic import BaseModel, model_validator
 
 from . import bridge, config, dialogs, library, tools
@@ -258,6 +258,8 @@ def apply_id3_tags_if_needed(mp3_path: Path) -> tuple[str, str]:
             tags.delall("TCON")
             tags.add(TCON(encoding=3, text=detected_genre))
     tags.save(mp3_path, v2_version=4)
+    # Regra pos-download: ajusta todas as tags, calcula BPM/energia/waveform e atualiza o banco imediatamente
+    index_single_file(mp3_path)
 
     return artist, title
 
@@ -382,6 +384,132 @@ def collect_split_chapters(
 # ---------------------------------------------------------------------------
 # Prévia das faixas (capítulos) de um vídeo
 # ---------------------------------------------------------------------------
+TIMESTAMP_LINE_RE = re.compile(
+    r"(?:^|[\s\-\[\(\|?])((?:\d{1,2}:)?\d{1,2}:\d{2})(?:[\]\)\-\|\s?]+)(.+)$"
+)
+
+
+def _parse_ts_seconds(ts: str) -> float:
+    parts = [int(x) for x in ts.strip().split(":")]
+    if len(parts) == 3:
+        return float(parts[0] * 3600 + parts[1] * 60 + parts[2])
+    if len(parts) == 2:
+        return float(parts[0] * 60 + parts[1])
+    return 0.0
+
+
+def parse_description_chapters(description: str, total_duration: float) -> list[dict]:
+    """Extrai tracklist com timestamps (ex: 00:00 Livin on a Prayer) da descricao do video."""
+    entries: list[tuple[float, str]] = []
+    for raw_line in (description or "").splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        m = TIMESTAMP_LINE_RE.search(line)
+        if not m:
+            continue
+        sec = _parse_ts_seconds(m.group(1))
+        name = re.sub(r"^[\d\s.\-\)\]]+", "", m.group(2)).strip(" -|?")
+        if len(name) >= 2:
+            entries.append((sec, name))
+
+    # Remove duplicados e ordena por tempo
+    dedup: list[tuple[float, str]] = []
+    seen_t: set[int] = set()
+    for sec, name in sorted(entries, key=lambda x: x[0]):
+        key = int(sec)
+        if key not in seen_t:
+            seen_t.add(key)
+            dedup.append((sec, name))
+
+    if len(dedup) < 2:
+        return []
+
+    chapters: list[dict] = []
+    for idx, (start_t, name) in enumerate(dedup):
+        end_t = dedup[idx + 1][0] if idx + 1 < len(dedup) else (total_duration if total_duration > start_t else start_t + 240.0)
+        if end_t - start_t >= 25.0:
+            chapters.append({
+                "title": name,
+                "start_time": round(start_t, 2),
+                "end_time": round(end_t, 2),
+            })
+    return chapters
+
+
+def split_audio_by_silence_or_chapters(
+    mp3_path: Path,
+    chapters: list[dict],
+    album_title: str,
+) -> list[Path]:
+    """Divide um MP3 longo usando capitulos extraidos ou deteccao de silencio via ffmpeg."""
+    ffmpeg = tools.ffmpeg_exe() if hasattr(tools, "ffmpeg_exe") else "ffmpeg"
+    out_dir = mp3_path.parent
+    segments: list[tuple[float, float, str]] = []
+
+    if chapters:
+        for idx, ch in enumerate(chapters, 1):
+            st = float(ch.get("start_time") or 0.0)
+            en = float(ch.get("end_time") or 0.0)
+            t_name = re.sub(r'[\\/:*?"<>|]+', " ", str(ch.get("title") or f"Faixa {idx:02d}")).strip()
+            if en > st + 15.0:
+                segments.append((st, en, f"{idx:02d} - {t_name}"))
+    else:
+        # Fallback: detecta pausas de silencio (>= 1.8s a -36dB)
+        cmd_det = [
+            ffmpeg, "-hide_banner", "-i", str(mp3_path),
+            "-af", "silencedetect=noise=-36dB:d=1.8",
+            "-f", "null", "-",
+        ]
+        _, _, stderr = tools.run_capture(cmd_det, timeout=180)
+        silences: list[tuple[float, float]] = []
+        cur_start: Optional[float] = None
+        for ln in stderr.splitlines():
+            ms = re.search(r"silence_start:\s*([0-9.]+)", ln)
+            me = re.search(r"silence_end:\s*([0-9.]+)", ln)
+            if ms:
+                cur_start = float(ms.group(1))
+            elif me and cur_start is not None:
+                silences.append((cur_start, float(me.group(1))))
+                cur_start = None
+
+        cut_points = [0.0]
+        for s_start, s_end in silences:
+            mid = (s_start + s_end) / 2.0
+            if mid - cut_points[-1] >= 75.0:
+                cut_points.append(mid)
+
+        if len(cut_points) >= 2:
+            clean_album = re.sub(r'[\\/:*?"<>|]+', " ", album_title).strip()[:45] or "Album"
+            for idx in range(len(cut_points)):
+                st = cut_points[idx]
+                en = cut_points[idx + 1] if idx + 1 < len(cut_points) else 0.0
+                segments.append((st, en, f"{idx + 1:02d} - {clean_album} (Parte {idx + 1:02d})"))
+
+    created_files: list[Path] = []
+    for st, en, safe_name in segments:
+        dest = out_dir / f"{safe_name}.mp3"
+        cmd_cut = [ffmpeg, "-y", "-v", "error", "-ss", f"{st:.2f}"]
+        if en > st:
+            cmd_cut += ["-to", f"{en:.2f}"]
+        cmd_cut += ["-i", str(mp3_path), "-vn", "-c:a", "libmp3lame", "-q:a", "2", str(dest)]
+        code, _, _ = tools.run_capture(cmd_cut, timeout=180)
+        if code == 0 and dest.exists() and dest.stat().st_size > 10_000:
+            created_files.append(dest)
+
+    if created_files:
+        try:
+            library.index_files([str(p) for p in created_files], True)
+        except Exception as exc:
+            log.warning("Falha ao indexar faixas divididas: %s", exc)
+        if not KEEP_FULL_MIX_AFTER_SPLIT:
+            try:
+                mp3_path.unlink(missing_ok=True)
+            except Exception:
+                pass
+    return created_files
+
+
 def fetch_chapters(url: str) -> dict:
     cmd = [
         *tools.ytdlp_cmd(),
@@ -417,6 +545,22 @@ def fetch_chapters(url: str) -> dict:
         raw = json.loads(out_lines[2])
     except json.JSONDecodeError:
         raw = None
+
+    if not raw:
+        cmd_desc = [
+            *tools.ytdlp_cmd(),
+            *tools.base_flags(),
+            "--no-playlist",
+            "--skip-download",
+            "--no-warnings",
+            "--print", "%(description)s",
+            "--", url,
+        ]
+        c_d, out_d, _ = tools.run_capture(cmd_desc, timeout=60)
+        if c_d == 0 and out_d.strip():
+            desc_chapters = parse_description_chapters(out_d, duration)
+            if desc_chapters:
+                return {"title": title, "duration": duration, "chapters": desc_chapters}
 
     if isinstance(raw, list):
         for position, chapter in enumerate(raw, start=1):
@@ -581,6 +725,38 @@ async def run_split_with_tracks(job_id: str, req: BatchJobRequest, target_dir: P
 # ---------------------------------------------------------------------------
 # Job principal
 # ---------------------------------------------------------------------------
+def _sanitize_album_folder_name(raw_name: str, fallback: str = "Album Dividido") -> str:
+    """Gera nome seguro e limpo de subpasta para o album/mix dividido."""
+    name = (raw_name or "").strip()
+    if not name or name.startswith("http://") or name.startswith("https://"):
+        name = fallback
+    name = re.sub(r'[\\/:*?"<>|]+', " ", name)
+    name = re.sub(r"\s+", " ", name).strip(" .-_")
+    if not name:
+        name = fallback
+    return name[:90].strip(" .-_") or fallback
+
+
+def _resolve_split_album_dir(base_dir: Path, req_output_dir: Optional[str], album_label: str) -> Path:
+    """Quando o destino estiver na raiz ou vazio na opcao dividir, cria subpasta com o nome do album."""
+    default_root = Path(config.DEFAULT_MUSIC_DIR).resolve()
+    resolved_base = base_dir.resolve()
+    req_clean = (req_output_dir or "").strip()
+
+    is_at_root = (
+        not req_clean
+        or resolved_base == default_root
+        or str(resolved_base).lower() == str(default_root).lower()
+    )
+    if not is_at_root:
+        return base_dir
+
+    folder_name = _sanitize_album_folder_name(album_label)
+    album_dir = base_dir / folder_name
+    album_dir.mkdir(parents=True, exist_ok=True)
+    return album_dir
+
+
 async def run_batch_process(job_id: str, req: BatchJobRequest) -> None:
     is_update = req.option == "7"
     is_split = req.option == SPLIT_OPTION
@@ -613,7 +789,20 @@ async def run_batch_process(job_id: str, req: BatchJobRequest) -> None:
         await publish_progress(job_id, state["label"], status, pct, message)
 
     try:
-        target_dir = config.DEFAULT_MUSIC_DIR if is_update else resolve_target_dir(req.output_dir)
+        raw_target = Path(config.DEFAULT_MUSIC_DIR if is_update else resolve_target_dir(req.output_dir))
+        if is_split and not is_update:
+            album_hint = (req.mix_title or "").strip()
+            if not album_hint and req.url.strip():
+                try:
+                    ch_info = await asyncio.to_thread(fetch_chapters, validate_url(req.url))
+                    if isinstance(ch_info, dict) and ch_info.get("title"):
+                        album_hint = str(ch_info["title"])
+                        state["label"] = album_hint
+                except Exception:
+                    album_hint = ""
+            target_dir = _resolve_split_album_dir(raw_target, req.output_dir, album_hint or state["label"])
+        else:
+            target_dir = raw_target
     except OSError as exc:
         await publish_progress(job_id, state["label"], "error", 0.0, "Não foi possível usar a pasta informada.", detail=str(exc))
         return
@@ -762,6 +951,8 @@ async def run_batch_process(job_id: str, req: BatchJobRequest) -> None:
                         produced[str(p)] = p
                 except OSError:
                     continue
+        for produced_path in produced.values():
+            index_single_file(produced_path)
         files = sorted(produced.values(), key=lambda p: p.stat().st_mtime, reverse=True)
 
         if files or return_code == 0:
@@ -796,6 +987,30 @@ async def run_batch_process(job_id: str, req: BatchJobRequest) -> None:
             if return_code != 0:
                 extra = f"O processo terminou com código {return_code}, mas o arquivo foi gerado normalmente."
                 detail = f"{detail} {extra}".strip()
+            if req.option == SPLIT_OPTION and not req.tracks and final_file_str and Path(final_file_str).exists():
+                p_mix = Path(final_file_str)
+                if p_mix.stat().st_size > 12 * 1024 * 1024:
+                    await publish_progress(job_id, state["label"], "running", 95.0, "Dividindo ?lbum em faixas individuais...")
+                    try:
+                        detected_chapters: list[dict] = []
+                        try:
+                            info = await asyncio.to_thread(fetch_chapters, validate_url(req.url))
+                            if isinstance(info, dict) and info.get("chapters"):
+                                detected_chapters = list(info["chapters"])
+                        except Exception:
+                            detected_chapters = []
+                        split_list = await asyncio.to_thread(
+                            split_audio_by_silence_or_chapters,
+                            p_mix,
+                            detected_chapters,
+                            state["label"],
+                        )
+                        if split_list:
+                            await index_after_download(split_list)
+                            final_file_str = str(split_list[0])
+                            message = f"?lbum dividido em {len(split_list)} faixas!"
+                    except Exception as split_exc:
+                        log.warning("Falha parcial ao dividir ?lbum %s: %s", p_mix, split_exc)
             await publish_progress(job_id, state["label"], "completed", 100.0, message, final_file_str, detail)
         else:
             friendly, detail = explain_error(last_lines, return_code)

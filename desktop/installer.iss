@@ -24,7 +24,7 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
 ; Pede para fechar o app se ele estiver aberto durante a instalação/desinstalação
-AppMutex=DJCrateManagerMutex
+AppMutex=AppMusicDJMutex
 CloseApplications=yes
 
 [Languages]
@@ -49,7 +49,7 @@ var
   ResultCode: Integer;
 begin
   Exec('taskkill.exe', '/F /IM AppMusicDJ.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  Exec('taskkill.exe', '/F /IM DJCrateManager.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec('taskkill.exe', '/F /IM AppMusicDJ.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Sleep(500);
   Result := True;
 end;
@@ -59,7 +59,7 @@ var
   ResultCode: Integer;
 begin
   Exec('taskkill.exe', '/F /IM AppMusicDJ.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  Exec('taskkill.exe', '/F /IM DJCrateManager.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec('taskkill.exe', '/F /IM AppMusicDJ.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Sleep(500);
   Result := True;
 end;

@@ -14,7 +14,7 @@ app = FastAPI(title="MS-Search", version="1.1.0")
 load_dotenv(Path(__file__).with_name(".env"))
 
 AUDIOUS_API = os.getenv("AUDIOUS_API", "https://discoveryprovider.audius.co/v1")
-AUDIOUS_APP_NAME = os.getenv("AUDIOUS_APP_NAME", "DJCrateManager")
+AUDIOUS_APP_NAME = os.getenv("AUDIOUS_APP_NAME", "AppMusicDJ")
 JAMENDO_API = "https://api.jamendo.com/v3.0"
 JAMENDO_CLIENT_ID = os.getenv("JAMENDO_CLIENT_ID", "").strip()
 REQUEST_TIMEOUT = httpx.Timeout(12.0, connect=5.0)

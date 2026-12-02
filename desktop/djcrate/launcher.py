@@ -18,7 +18,7 @@ from . import APP_ID, __version__, config, tools
 
 log = logging.getLogger("djcrate.launcher")
 
-MUTEX_NAME = "DJCrateManagerMutex"  # o instalador (Inno Setup) usa o mesmo nome em AppMutex
+MUTEX_NAME = "AppMusicDJMutex"  # o instalador (Inno Setup) usa o mesmo nome em AppMutex
 _mutex_handle = None  # mantém o mutex vivo enquanto o app roda
 
 

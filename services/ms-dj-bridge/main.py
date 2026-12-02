@@ -78,7 +78,7 @@ def regenerate_dj_exports():
 
     # Estrutura raiz oficial do Rekordbox XML
     root = ET.Element("DJ_PLAYLISTS", Version="1.0.0")
-    ET.SubElement(root, "PRODUCT", Name="DJ Crate Manager", Version="1.0.0", Company="Custom")
+    ET.SubElement(root, "PRODUCT", Name="App Music DJ", Version="1.0.0", Company="Custom")
     collection = ET.SubElement(root, "COLLECTION", Entries=str(len(tracks)))
 
     playlists_root = ET.SubElement(root, "PLAYLISTS")
@@ -92,7 +92,7 @@ def regenerate_dj_exports():
         Entries=str(len(tracks)),
     )
 
-    m3u8_lines = ["#EXTM3U", "#PLAYLIST:Novas Faixas (DJ Crate Manager)"]
+    m3u8_lines = ["#EXTM3U", "#PLAYLIST:Novas Faixas (App Music DJ)"]
 
     for idx, mp3_path in enumerate(tracks, start=1):
         audio_easy = MutagenFile(mp3_path, easy=True)

@@ -222,7 +222,7 @@ def init_db() -> None:
             "analyzed_at": "TEXT",
             "camelot_key": "TEXT",
             "musical_key": "TEXT",
-            "waveform_json": "TEXT",
+            "waveform_json": ("TEXT" or _generate_waveform_ffmpeg(p)),
             "lufs_true_peak": "REAL",
             "replaygain_track_gain": "REAL",
             "replaygain_track_peak": "REAL",
@@ -512,6 +512,57 @@ def sync_renamed_tag(p: Path, tags: dict, fb_artist: str, fb_title: str) -> tupl
             log.warning("Falha ao gravar tag em %s: %s", p, exc)
 
     return artist, title, album, genre
+
+
+def _generate_waveform_ffmpeg(p: Path, bins: int = 120) -> str:
+    """Gera waveform RGB [low, mid, high] rapido via ffmpeg PCM caso analyzer nao retorne dados."""
+    import json, shutil, subprocess
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        try:
+            from . import tools
+            ffmpeg = tools.ffmpeg_exe()
+        except Exception:
+            ffmpeg = None
+    if not ffmpeg:
+        return ""
+    try:
+        cmd = [
+            ffmpeg, "-v", "error", "-i", str(p),
+            "-ac", "1", "-ar", "8000", "-f", "s16le", "-"
+        ]
+        raw = subprocess.check_output(cmd, timeout=15)
+        if not raw or len(raw) < bins * 2:
+            return ""
+        import array
+        samples = array.array("h")
+        samples.frombytes(raw[: len(raw) - (len(raw) % 2)])
+        total = len(samples)
+        step = max(1, total // bins)
+        result = []
+        peak_all = 1.0
+        raw_bins = []
+        for i in range(bins):
+            chunk = samples[i * step : (i + 1) * step]
+            if not chunk:
+                raw_bins.append((0.1, 0.1, 0.1))
+                continue
+            # Energia geral (low), variacao de primeira diferenca (mid) e segunda diferenca (high)
+            rms = (sum(x * x for x in chunk) / len(chunk)) ** 0.5
+            d1 = sum(abs(chunk[j] - chunk[j - 1]) for j in range(1, len(chunk))) / max(1, len(chunk) - 1)
+            d2 = sum(abs(chunk[j] - 2 * chunk[j - 1] + chunk[j - 2]) for j in range(2, len(chunk))) / max(1, len(chunk) - 2)
+            peak_all = max(peak_all, rms, d1 * 0.8, d2 * 0.6)
+            raw_bins.append((rms, d1 * 0.8, d2 * 0.6))
+        for lo, mi, hi in raw_bins:
+            result.append([
+                round(min(1.0, max(0.08, lo / peak_all)), 3),
+                round(min(1.0, max(0.05, mi / peak_all)), 3),
+                round(min(1.0, max(0.04, hi / peak_all)), 3),
+            ])
+        return json.dumps(result, separators=(",", ":"))
+    except Exception:
+        return ""
+
 
 def build_row(path: str, size: int, mtime: float, root_id: Optional[int], storage_type: str) -> dict:
     p = Path(path)
@@ -1027,6 +1078,7 @@ def track_to_dict(row: sqlite3.Row) -> dict:
         "genre_normalized": row["genre_normalized"] or "Outros",
         "year": row["year"] or "",
         "bpm": row["bpm"],
+        "mtime": row["mtime"],
         "duration": row["duration"] or 0,
         "bitrate": row["bitrate"] or 0,
         "energy_score": row["energy_score"],
@@ -1054,6 +1106,7 @@ def get_library(
     genre: str = Query("", description="GÃªnero exato; '__none__' para mÃºsicas sem gÃªnero"),
     sort: str = Query("recent"),
     crate_id: Optional[int] = Query(None, ge=1),
+    track_id: Optional[str] = Query(None, min_length=1),
     limit: int = Query(200, ge=1, le=1000),
     offset: int = Query(0, ge=0),
 ):
@@ -1063,6 +1116,9 @@ def get_library(
     if source != "all":
         where.append("storage_type = ?")
         params.append(source)
+    if track_id is not None:
+        where.append("id = ?")
+        params.append(track_id)
     if crate_id is not None:
         from .crates import compile_rules
 
@@ -1245,3 +1301,27 @@ def index_path(req: IndexPathRequest):
         conn.commit()
 
     return {"indexed": len(rows)}
+
+def index_single_file(file_path: Path | str) -> dict | None:
+    """Processa imediatamente um arquivo recem-baixado: sincroniza tags, calcula BPM/waveform e grava no SQLite."""
+    p = Path(file_path)
+    if not p.exists() or not p.is_file():
+        return None
+    try:
+        st = p.stat()
+        row = build_row(str(p), st.st_size, st.st_mtime, None, "local")
+        with connect() as con:
+            cols = [r[1] for r in con.execute("PRAGMA table_info(tracks)").fetchall()]
+            valid = {k: v for k, v in row.items() if k in cols}
+            if valid:
+                placeholders = ", ".join("?" for _ in valid)
+                col_names = ", ".join(valid.keys())
+                con.execute(
+                    f"INSERT OR REPLACE INTO tracks ({col_names}) VALUES ({placeholders})",
+                    list(valid.values()),
+                )
+                con.commit()
+        return row
+    except Exception as exc:
+        log.warning("Falha ao indexar arquivo pos-download %s: %s", p, exc)
+        return None
